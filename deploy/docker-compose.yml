@@ -88,9 +88,9 @@ services:
       # Data Protection keys. Without this volume every restart makes previously
       # encrypted secrets, webhook secrets and certificates unreadable.
       - aethra-keys:/keys
-      # Lets the central build and run containers on this host. This is the whole
-      # point of a deploy platform, and it is also root-equivalent access to the
-      # machine — read deploy/README before pointing this at anything you care about.
+      # Root-equivalent access to this host. The central does not open it today: builds
+      # and containers run through a satellite, so you can delete this line. Read
+      # deploy/README.md before pointing this at anything you care about.
       - /var/run/docker.sock:/var/run/docker.sock
     networks:
       - aethra-net

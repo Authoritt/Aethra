@@ -175,9 +175,10 @@ quieras que Aethra administre, y se instala desde la UI cuando el central esté 
 
 Dos cosas que conviene saber antes de apuntar esto a algo real:
 
-- El contenedor del central monta `/var/run/docker.sock`. Eso es lo que le permite construir y correr
-  tus contenedores, y también es acceso equivalente a root sobre el anfitrión. Es el mismo trato que
-  hace cualquier herramienta de despliegue basada en Docker, pero hazlo sabiéndolo.
+- El contenedor del central monta `/var/run/docker.sock`, que es acceso equivalente a root sobre el
+  anfitrión. Lee antes la [guía de seguridad del despliegue](deploy/README.md) (en inglés): cubre ese
+  socket y cómo prescindir de él, TLS y URLs públicas, qué volúmenes y claves respaldar, y las
+  actualizaciones.
 - El compose se niega a arrancar sin las dos claves puestas. No hay respaldo `changeme`.
 
 > **Nota de honestidad:** este compose se cableó el 2026-07-31. Es estáticamente consistente con los
