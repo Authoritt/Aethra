@@ -12,6 +12,7 @@ namespace Aethra.Modules.Mcp.Tools;
 public sealed class ServicesTools(IMediator mediator, IMcpCallerContext caller)
 {
     [McpServerTool(Name = "aethra_list_services", ReadOnly = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ServicesRead)]
     [Description("Lista los servicios gestionados (Postgres/Redis/Rabbit) con sus counts de bindings activos.")]
     public async Task<object> ListAsync(CancellationToken ct)
     {
@@ -24,6 +25,7 @@ public sealed class ServicesTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_get_service", ReadOnly = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ServicesRead)]
     [Description("Devuelve el detalle de un Managed Service: imagen, puerto interno, red, estado, si está expuesto, "
         + "timestamps, conteo de bindings y, si falló el aprovisionamiento, error_code/error_message. "
         + "Read-only; NO devuelve credenciales ni connection strings.")]
@@ -40,6 +42,7 @@ public sealed class ServicesTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_list_service_templates", ReadOnly = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ServicesRead)]
     [Description("Lista las plantillas disponibles (postgres, redis, etc.) que pueden usarse en aethra_create_service.")]
     public async Task<object> ListTemplatesAsync(CancellationToken ct)
     {
@@ -52,6 +55,7 @@ public sealed class ServicesTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_create_service", Destructive = false, Idempotent = false, OpenWorld = false)]
+    [RequiresScope(McpScopes.ServicesWrite)]
     [Description("Crea un servicio gestionado (Postgres, Redis, etc.) a partir de una plantilla. Genera credenciales admin cifradas internamente."
         + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
     public async Task<object> CreateServiceAsync(
@@ -72,6 +76,7 @@ public sealed class ServicesTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_adopt_service", Destructive = false, Idempotent = false, OpenWorld = false)]
+    [RequiresScope(McpScopes.ServicesWrite)]
     [Description("Registra ('adopta') un contenedor que YA existe (creado fuera de Aethra) como ManagedService, "
         + "para que aparezca en /services y /data-services SIN provisionarlo ni recrearlo. Ideal para Postgres/"
         + "Redis levantados a mano. No toca el contenedor: solo guarda metadata + credenciales admin cifradas."
@@ -113,6 +118,7 @@ public sealed class ServicesTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_bind_service", Destructive = false, Idempotent = false, OpenWorld = false)]
+    [RequiresScope(McpScopes.ServicesWrite)]
     [Description("Crea un binding (Instance ↔ ManagedService): provisiona credenciales y las inyecta como env vars (DATABASE_URL, etc)."
         + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
     public async Task<object> BindServiceAsync(
@@ -148,6 +154,7 @@ public sealed class ServicesTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_list_bindings", ReadOnly = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ServicesRead)]
     [Description("Lista los bindings (Instance ↔ ManagedService) de un servicio: resource_name, permisos, "
         + "env_var_prefix y timestamps (creado/aprovisionado/revocado/última rotación). Por defecto sólo activos; "
         + "include_revoked=true incluye los ya revocados. Read-only; NO devuelve credenciales.")]
@@ -165,6 +172,7 @@ public sealed class ServicesTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_unbind_service", Destructive = true, Idempotent = false, OpenWorld = false)]
+    [RequiresScope(McpScopes.ServicesWrite)]
     [Description("Revoca un binding (Instance ↔ ManagedService): lo marca como revocado y des-aprovisiona las "
         + "credenciales inyectadas. La app afectada PERDERÁ acceso al servicio (requiere redeploy/restart). "
         + "Usá aethra_list_bindings para obtener el binding_id."
@@ -184,6 +192,7 @@ public sealed class ServicesTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_rotate_credentials", Destructive = true, Idempotent = false, OpenWorld = false)]
+    [RequiresScope(McpScopes.ServicesWrite)]
     [Description("Rota las credenciales de un ServiceBinding y reinyecta las env vars (la app necesitará redeploy/restart para tomarlas)."
         + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
     public async Task<object> RotateCredentialsAsync(
@@ -201,6 +210,7 @@ public sealed class ServicesTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_delete_service", Destructive = true, Idempotent = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ServicesWrite)]
     [Description("Da de baja un Managed Service: lo marca como Stopped y lo deregistra de Aethra. "
         + "IMPORTANTE: NO toca el contenedor ni los datos reales (no borra el container, volumen ni la BD) y NO hace "
         + "hard-delete del registro — sólo lo saca de la gestión activa. Bloquea si el servicio tiene bindings "

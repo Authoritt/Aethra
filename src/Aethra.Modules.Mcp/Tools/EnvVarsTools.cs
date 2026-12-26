@@ -20,6 +20,7 @@ public sealed class EnvVarsTools(IEnvVarWriter envVarWriter, IMediator mediator,
         bool IsRuntime);
 
     [McpServerTool(Name = "aethra_set_env_vars", Destructive = true, Idempotent = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ProjectsWrite)]
     [Description("Upsert idempotente de env vars en un scope (project|template|client|instance). Cada var se etiqueta con el source 'mcp:apikey:{id}' para revoke selectivo."
         + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
     public async Task<object> SetEnvVarsAsync(
@@ -63,6 +64,7 @@ public sealed class EnvVarsTools(IEnvVarWriter envVarWriter, IMediator mediator,
     }
 
     [McpServerTool(Name = "aethra_list_env_vars", ReadOnly = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ProjectsRead)]
     [Description("Lista las env vars NO secretas de un scope (project|template|client|instance) con sus valores en "
         + "claro — las env vars planas no son secretas por diseño; los secretos viven aparte y NO se exponen por MCP. "
         + "Devuelve key, value, flags build_time/runtime/literal/multiline, source y timestamps.")]
@@ -80,6 +82,7 @@ public sealed class EnvVarsTools(IEnvVarWriter envVarWriter, IMediator mediator,
     }
 
     [McpServerTool(Name = "aethra_list_secrets", ReadOnly = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ProjectsRead)]
     [Description("Lista los SECRETOS de un scope (project|template|client|instance) SIN sus valores: sólo key, "
         + "has_value (indica que existe un cipher persistido), source y timestamps. El valor cifrado NUNCA se expone "
         + "por diseño. Útil para inventariar qué secretos están configurados sin filtrarlos.")]
@@ -97,6 +100,7 @@ public sealed class EnvVarsTools(IEnvVarWriter envVarWriter, IMediator mediator,
     }
 
     [McpServerTool(Name = "aethra_delete_env_var", Destructive = true, Idempotent = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ProjectsWrite)]
     [Description("Elimina una env var (no secreta) por key de un scope (project|template|client|instance). "
         + "Usá dry_run=true primero para confirmar.")]
     public async Task<object> DeleteEnvVarAsync(
@@ -123,6 +127,7 @@ public sealed class EnvVarsTools(IEnvVarWriter envVarWriter, IMediator mediator,
     }
 
     [McpServerTool(Name = "aethra_delete_secret", Destructive = true, Idempotent = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ProjectsWrite)]
     [Description("Elimina un secreto por key de un scope (borra el cipher persistido). El valor nunca se expuso. "
         + "Usá dry_run=true primero para confirmar.")]
     public async Task<object> DeleteSecretAsync(

@@ -64,6 +64,7 @@ public sealed class AdminCrudTools(
 
     // ---------------------------------------------------------------- Templates
     [McpServerTool(Name = "aethra_update_template", Destructive = false, Idempotent = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ProjectsWrite)]
     [Description("Edita un Template (reemplaza name/description/source/build con los valores provistos — el slug NO cambia). " +
         "buildType debe ser Dockerfile|DockerCompose|Nixpacks. Pasa los valores actuales para los campos que no quieras cambiar."
         + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
@@ -92,6 +93,7 @@ public sealed class AdminCrudTools(
     }
 
     [McpServerTool(Name = "aethra_delete_template", Destructive = true, Idempotent = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ProjectsWrite)]
     [Description("Borra un Template. Si tiene instancias requiere force=true (cascada: instancias + env vars + secrets). " +
         "No detiene contenedores ni limpia rutas — eso lo hacen los integration events.")]
     public async Task<object> DeleteTemplateAsync(
@@ -113,6 +115,7 @@ public sealed class AdminCrudTools(
     }
 
     [McpServerTool(Name = "aethra_rotate_webhook_secret", Destructive = true, Idempotent = false, OpenWorld = false)]
+    [RequiresScope(McpScopes.ProjectsWrite)]
     [Description("Rota el webhook secret de un Template. Devuelve el nuevo secreto en claro UNA vez — guárdalo, no se vuelve a mostrar."
         + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
     public async Task<object> RotateWebhookSecretAsync(
@@ -129,6 +132,7 @@ public sealed class AdminCrudTools(
 
     // ---------------------------------------------------------------- Instances
     [McpServerTool(Name = "aethra_set_instance_tracked_ref", Destructive = false, Idempotent = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ProjectsWrite)]
     [Description("Fija (o limpia) la rama que despliega una Instance. trackedRef null/vacío = heredar del template " +
         "(mapping del environment o branch por defecto). Ej. 'refs/heads/feature-x' o 'develop'."
         + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
@@ -155,6 +159,7 @@ public sealed class AdminCrudTools(
     }
 
     [McpServerTool(Name = "aethra_set_instance_autodeploy", Destructive = false, Idempotent = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ProjectsWrite)]
     [Description("Habilita o deshabilita el auto-deploy de una Instance cuando hay un nuevo build verde del template."
         + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
     public async Task<object> SetInstanceAutoDeployAsync(
@@ -177,6 +182,7 @@ public sealed class AdminCrudTools(
     }
 
     [McpServerTool(Name = "aethra_set_custom_domain", Destructive = false, Idempotent = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ProjectsWrite)]
     [Description("Fija (o limpia) el dominio custom de una Instance. customDomain null/vacío vuelve al auto-hostname."
         + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
     public async Task<object> SetCustomDomainAsync(
@@ -200,6 +206,7 @@ public sealed class AdminCrudTools(
     }
 
     [McpServerTool(Name = "aethra_set_service_hostname", Destructive = true, Idempotent = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ProjectsWrite)]
     [Description("Fija (o quita) el hostname público de UN servicio del template en una Instance (OT-009). Gana sobre el"
         + " hostname del template ('api.{domain}'): p.ej. staging con api → 'pruebas-api.inonetickets.lat'. hostname null/vacío"
         + " quita el override (vuelve al del template). DESTRUCTIVO: reconcilia en background y borra las rutas (e ingress Direct) del host anterior. Rechaza un host que ya use otra instancia o ruta; {domain} de"
@@ -227,6 +234,7 @@ public sealed class AdminCrudTools(
     }
 
     [McpServerTool(Name = "aethra_delete_instance", Destructive = true, Idempotent = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ProjectsWrite)]
     [Description("Borra una Instance (también las no-ephemeral con force=true). Emite los integration events para que " +
         "Proxy/Containers/Cloudflare limpien en cascada. No detiene contenedores directamente.")]
     public async Task<object> DeleteInstanceAsync(
@@ -249,6 +257,7 @@ public sealed class AdminCrudTools(
 
     // ---------------------------------------------------------------- Clients
     [McpServerTool(Name = "aethra_update_client", Destructive = false, Idempotent = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ProjectsWrite)]
     [Description("Actualiza info administrativa de un Client (display name/descripción/email/billing tag). El slug NO cambia."
         + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
     public async Task<object> UpdateClientAsync(
@@ -268,6 +277,7 @@ public sealed class AdminCrudTools(
     }
 
     [McpServerTool(Name = "aethra_delete_client", Destructive = true, Idempotent = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ProjectsWrite)]
     [Description("Borra un Client. Si tiene instancias requiere force=true (cascada: instancias + env vars + secrets).")]
     public async Task<object> DeleteClientAsync(
         [Description("ID del Client.")] string clientId,
@@ -289,6 +299,7 @@ public sealed class AdminCrudTools(
 
     // ---------------------------------------------------------------- Projects
     [McpServerTool(Name = "aethra_update_project", Destructive = false, Idempotent = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ProjectsWrite)]
     [Description("Actualiza nombre y apariencia (descripción/color/icono) de un Project. El slug NO cambia."
         + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
     public async Task<object> UpdateProjectAsync(
@@ -309,6 +320,7 @@ public sealed class AdminCrudTools(
 
     // ---------------------------------------------------------------- Services
     [McpServerTool(Name = "aethra_update_service", Destructive = false, Idempotent = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ServicesWrite)]
     [Description("Actualiza metadata editable de un ManagedService: nombre display y exposición externa. " +
         "Slug/imagen/puerto/VM son inmutables. Devuelve el detalle actualizado."
         + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
@@ -328,6 +340,7 @@ public sealed class AdminCrudTools(
 
     // ---------------------------------------------------------------- Cloudflare Tunnel
     [McpServerTool(Name = "aethra_delete_tunnel", Destructive = true, Idempotent = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.CloudflareWrite)]
     [Description("Borra el túnel Cloudflare gestionado del registro de Aethra. NO toca la config remota en " +
         "Cloudflare (el túnel sigue existiendo allá); solo desvincula a Aethra de su gestión.")]
     public async Task<object> DeleteTunnelAsync(
@@ -348,6 +361,7 @@ public sealed class AdminCrudTools(
 
     // ---------------------------------------------------------------- Vms
     [McpServerTool(Name = "aethra_update_vm", Destructive = false, Idempotent = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.VmsWrite)]
     [Description("Actualiza metadata editable de una VM (nombre, IPs pública/privada, descripción). El slug es inmutable."
         + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
     public async Task<object> UpdateVmAsync(
@@ -367,6 +381,7 @@ public sealed class AdminCrudTools(
     }
 
     [McpServerTool(Name = "aethra_delete_vm", Destructive = true, Idempotent = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.VmsWrite)]
     [Description("Borra una VM del registro de Aethra (junto con su satélite/token). Si la VM tiene cargas activas " +
         "(instancias, servicios gestionados o túneles) falla con error de conflicto vm.in_use (con o sin force). " +
         "Si el satélite está conectado exige force=true para confirmar el borrado.")]
@@ -390,6 +405,7 @@ public sealed class AdminCrudTools(
 
     // ---------------------------------------------------------------- Identity Roles
     [McpServerTool(Name = "aethra_update_role", Destructive = false, Idempotent = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.UsersWrite)]
     [Description("Edita un rol custom (displayName + scopes). Los roles del sistema no se pueden modificar. " +
         "Reemplaza la lista de scopes completa — pasa los scopes actuales que quieras conservar."
         + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]

@@ -17,6 +17,7 @@ public sealed class NotesTools(IMediator mediator, IMcpCallerContext caller)
         string? Description);
 
     [McpServerTool(Name = "aethra_add_note", Destructive = false, Idempotent = false, OpenWorld = false)]
+    [RequiresScope(McpScopes.NotesWrite)]
     [Description("Crea una Note markdown asociada a un scope (Project/Template/Client/Instance). Opcionalmente upserts pinned-facts en el mismo scope."
         + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
     public async Task<object> AddNoteAsync(
@@ -72,6 +73,7 @@ public sealed class NotesTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_update_note", Destructive = false, Idempotent = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.NotesWrite)]
     [Description("Actualiza (patch) el título y/o el cuerpo markdown de una nota. Sólo cambia los campos provistos; "
         + "los omitidos quedan igual. Devuelve el detalle de la nota. No toca los pinned facts del scope."
         + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
@@ -90,6 +92,7 @@ public sealed class NotesTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_delete_note", Destructive = true, Idempotent = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.NotesWrite)]
     [Description("Elimina una nota. NO afecta los pinned facts del scope (esos se gestionan aparte). "
         + "Usá dry_run=true primero para confirmar.")]
     public async Task<object> DeleteNoteAsync(

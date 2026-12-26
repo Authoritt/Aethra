@@ -15,6 +15,7 @@ namespace Aethra.Modules.Mcp.Tools;
 public sealed class ScheduledJobsTools(IMediator mediator, IMcpCallerContext caller)
 {
     [McpServerTool(Name = "aethra_list_scheduled_jobs", ReadOnly = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ServicesRead)]
     [Description("Lista los scheduled jobs configurados para un Managed Service (cron schedule + estado).")]
     public async Task<object> ListAsync(
         [Description("ID del Managed Service (formato 'svc_...').")] string serviceId,
@@ -29,6 +30,7 @@ public sealed class ScheduledJobsTools(IMediator mediator, IMcpCallerContext cal
     }
 
     [McpServerTool(Name = "aethra_create_scheduled_job", Destructive = false, Idempotent = false, OpenWorld = false)]
+    [RequiresScope(McpScopes.ServicesWrite)]
     [Description("Crea un scheduled job que se ejecuta dentro del contenedor del Managed Service según cron expression. " +
         "Cron formato 5 campos: 'minute hour day month dayOfWeek' (ej. '0 2 * * *' = todos los días a las 02:00)."
         + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
@@ -66,6 +68,7 @@ public sealed class ScheduledJobsTools(IMediator mediator, IMcpCallerContext cal
     }
 
     [McpServerTool(Name = "aethra_trigger_scheduled_job", Destructive = false, Idempotent = false, OpenWorld = true)]
+    [RequiresScope(McpScopes.ServicesWrite)]
     [Description("Dispara un scheduled job AHORA (out of schedule). Útil para correr migrations on-demand. " +
         "Devuelve run_id que puede consultarse con aethra_list_scheduled_job_runs.")]
     public async Task<object> TriggerAsync(
@@ -100,6 +103,7 @@ public sealed class ScheduledJobsTools(IMediator mediator, IMcpCallerContext cal
     }
 
     [McpServerTool(Name = "aethra_list_scheduled_job_runs", ReadOnly = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ServicesRead)]
     [Description("Lista las últimas N ejecuciones de un scheduled job (status, exit code, duration, stdout/stderr truncados a 64KB).")]
     public async Task<object> ListRunsAsync(
         [Description("ID del scheduled job (formato 'sch_...').")] string jobId,
@@ -116,6 +120,7 @@ public sealed class ScheduledJobsTools(IMediator mediator, IMcpCallerContext cal
     }
 
     [McpServerTool(Name = "aethra_update_scheduled_job", Destructive = false, Idempotent = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ServicesWrite)]
     [Description("Actualiza (patch) un scheduled job: sólo cambia los campos provistos; los omitidos quedan igual. "
         + "Permite pausar/reanudar (enabled), cambiar el cron, el comando, timezone, concurrencia y timeout. "
         + "Devuelve el job actualizado."
@@ -143,6 +148,7 @@ public sealed class ScheduledJobsTools(IMediator mediator, IMcpCallerContext cal
     }
 
     [McpServerTool(Name = "aethra_delete_scheduled_job", Destructive = true, Idempotent = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ServicesWrite)]
     [Description("Elimina un scheduled job: deja de ejecutarse en su cron. El historial de runs ya registrado "
         + "(consultable con aethra_list_scheduled_job_runs) no se altera. Usá dry_run=true primero para confirmar.")]
     public async Task<object> DeleteJobAsync(

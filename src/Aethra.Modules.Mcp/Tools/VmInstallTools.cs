@@ -43,6 +43,7 @@ public sealed class VmInstallTools(IMediator mediator, IMcpCallerContext caller)
         [property: Description("Huella SHA256 esperada de la clave de host SSH (ej. 'SHA256:...' o base64). Requerida para aprovisionar salvo que la VM ya tenga una huella de confianza almacenada.")] string? ExpectedHostKeyFingerprint = null);
 
     [McpServerTool(Name = "aethra_provision_vm", Destructive = false, Idempotent = false, OpenWorld = true)]
+    [RequiresScope(McpScopes.VmsWrite)]
     [Description("Registra una VM y opcionalmente dispara el install del satélite vía SSH (combo). " +
         "El token de satélite se devuelve UNA SOLA VEZ — guardalo o pasá ssh para que el central " +
         "lo inyecte automáticamente. WARNING: si pasás ssh.key_or_password, el secreto va por el canal MCP.")]
@@ -159,6 +160,7 @@ public sealed class VmInstallTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_install_satellite", Destructive = false, Idempotent = false, OpenWorld = true)]
+    [RequiresScope(McpScopes.VmsWrite)]
     [Description("Dispara el install del satélite en una VM ya registrada vía SSH. WARNING: la SSH key/password " +
         "se transmite por MCP. Considere aethra_get_install_script si el secreto en logs es problemático.")]
     public async Task<object> InstallSatelliteAsync(
@@ -222,6 +224,7 @@ public sealed class VmInstallTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_probe_vm_host_key", Destructive = false, Idempotent = true, OpenWorld = true)]
+    [RequiresScope(McpScopes.VmsRead, McpScopes.VmsWrite)] // cuál de los dos depende de los argumentos: lo decide el cuerpo
     [Description("Sondea la clave pública del host SSH sin enviar credenciales ni comandos. La huella debe confirmarse por otro canal fuera de banda (consola del proveedor de nube o ssh-keygen -lf en la VM): el sondeo es trust-on-first-use (TOFU) a través de la misma red.")]
     public async Task<object> ProbeHostKeyAsync(
         [Description("ID opcional de la VM (formato 'vm_...'). Si se omite, se debe indicar 'host'.")] string? vmId,
@@ -247,6 +250,7 @@ public sealed class VmInstallTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_rotate_vm_host_key", Destructive = true, Idempotent = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.VmsWrite)]
     [Description("Rota explícitamente la huella SHA256 confiable de host SSH asociada a una VM.")]
     public async Task<object> RotateHostKeyAsync(
         [Description("ID de la VM (formato 'vm_...').")] string vmId,
@@ -266,6 +270,7 @@ public sealed class VmInstallTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_get_install_status", ReadOnly = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.VmsRead)]
     [Description("Lee el estado de instalación del satélite + últimas 50 líneas del log. " +
         "Llamar periódicamente tras dispararse un install vía aethra_install_satellite / aethra_provision_vm.")]
     public async Task<object> GetInstallStatusAsync(
@@ -281,6 +286,7 @@ public sealed class VmInstallTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_get_install_script", ReadOnly = false, OpenWorld = false)]
+    [RequiresScope(McpScopes.VmsRead)]
     [Description("Devuelve el bash one-liner para instalar el satélite manualmente. " +
         "OJO: este endpoint ROTA el token de la VM (porque va embebido en el script) — si no usás el script, " +
         "el token anterior queda inválido. Recomendado cuando preferís NO mandar credenciales SSH por MCP."
@@ -314,6 +320,7 @@ public sealed class VmInstallTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_reinstall_satellite", Destructive = true, Idempotent = false, OpenWorld = true)]
+    [RequiresScope(McpScopes.VmsWrite)]
     [Description("Re-instala el satélite en una VM usando las credenciales SSH guardadas (cifradas) en el central. " +
         "Falla si no hay credenciales (en cuyo caso usá aethra_install_satellite).")]
     public async Task<object> ReinstallSatelliteAsync(

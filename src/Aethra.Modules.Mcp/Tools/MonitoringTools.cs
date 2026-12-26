@@ -11,6 +11,7 @@ namespace Aethra.Modules.Mcp.Tools;
 public sealed class MonitoringTools(IMediator mediator, IMcpCallerContext caller)
 {
     [McpServerTool(Name = "aethra_list_monitors", ReadOnly = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.MonitoringRead)]
     [Description("Lista monitores HTTP con filtros opcionales (instance_id, project_id, status, is_enabled).")]
     public async Task<object> ListAsync(
         [Description("Filtro opcional por instance_id.")] string? instanceId,
@@ -29,6 +30,7 @@ public sealed class MonitoringTools(IMediator mediator, IMcpCallerContext caller
     }
 
     [McpServerTool(Name = "aethra_get_monitor_status", ReadOnly = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.MonitoringRead)]
     [Description("Counts agregados de monitores por estado (up/down/degraded/unknown/disabled). Una sola query a BD.")]
     public async Task<object> SummaryAsync(CancellationToken ct)
     {
@@ -41,6 +43,7 @@ public sealed class MonitoringTools(IMediator mediator, IMcpCallerContext caller
     }
 
     [McpServerTool(Name = "aethra_get_monitor", ReadOnly = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.MonitoringRead)]
     [Description("Detalle de un monitor HTTP: url, método, status codes esperados, intervalo, timeout, estado, "
         + "habilitado, fallos consecutivos, último chequeo y timestamps. Read-only. Por seguridad NO devuelve los "
         + "headers ni el body template del request (pueden traer tokens) — sólo indica si existen vía "
@@ -62,6 +65,7 @@ public sealed class MonitoringTools(IMediator mediator, IMcpCallerContext caller
     }
 
     [McpServerTool(Name = "aethra_create_monitor", Destructive = false, Idempotent = false, OpenWorld = false)]
+    [RequiresScope(McpScopes.MonitoringWrite)]
     [Description("Crea un monitor HTTP que chequea periódicamente un endpoint y marca Up/Down/Degraded. "
         + "Devuelve el detalle (redactado). Para headers de autenticación personalizados, configurá el monitor "
         + "luego vía la UI/REST (esta tool no los recibe)."
@@ -100,6 +104,7 @@ public sealed class MonitoringTools(IMediator mediator, IMcpCallerContext caller
     }
 
     [McpServerTool(Name = "aethra_enable_monitor", Destructive = false, Idempotent = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.MonitoringWrite)]
     [Description("Activa un monitor HTTP: vuelve a programarse y a chequear el endpoint en su intervalo. "
         + "Idempotente (activar uno ya activo es no-op). Confirma el estado; NO devuelve headers ni body del check."
         + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
@@ -116,6 +121,7 @@ public sealed class MonitoringTools(IMediator mediator, IMcpCallerContext caller
     }
 
     [McpServerTool(Name = "aethra_disable_monitor", Destructive = false, Idempotent = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.MonitoringWrite)]
     [Description("Desactiva un monitor HTTP: deja de chequear el endpoint y de emitir alertas (queda en disabled). "
         + "Idempotente. Útil para silenciar durante mantenimientos. Confirma el estado; NO devuelve headers ni body."
         + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
@@ -132,6 +138,7 @@ public sealed class MonitoringTools(IMediator mediator, IMcpCallerContext caller
     }
 
     [McpServerTool(Name = "aethra_trigger_monitor_check", Destructive = false, Idempotent = false, OpenWorld = true)]
+    [RequiresScope(McpScopes.MonitoringWrite)]
     [Description("Fuerza un chequeo on-demand de un monitor HTTP AHORA (sin esperar al intervalo): hace la request al "
         + "endpoint, registra el resultado y puede actualizar el status del monitor. Devuelve el check: status, "
         + "http_status_code, latency_ms, error y un snippet de la respuesta. Útil para revalidar tras un fix."
@@ -149,6 +156,7 @@ public sealed class MonitoringTools(IMediator mediator, IMcpCallerContext caller
     }
 
     [McpServerTool(Name = "aethra_delete_monitor", Destructive = true, Idempotent = false, OpenWorld = false)]
+    [RequiresScope(McpScopes.MonitoringWrite)]
     [Description("Elimina permanentemente un monitor HTTP y su historial de checks. Útil para quitar monitores "
         + "obsoletos o falsos-positivos (ej. hostnames que ya no existen). Para silenciar temporalmente sin perder "
         + "el histórico, preferí aethra_disable_monitor."

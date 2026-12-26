@@ -18,6 +18,7 @@ namespace Aethra.Modules.Mcp.Tools;
 public sealed class PreviewsTools(IMediator mediator, IMcpCallerContext caller)
 {
     [McpServerTool(Name = "aethra_list_previews", ReadOnly = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ProjectsRead)]
     [Description("Lista las Instances ephemerals (PR previews). Filtros opcionales: project_id, template_id, only_mine (true reemplaza owner_id por el caller actual).")]
     public async Task<object> ListPreviewsAsync(
         [Description("Filtrar por proyecto (opcional).")] string? projectId,
@@ -40,6 +41,7 @@ public sealed class PreviewsTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_delete_preview", Destructive = true, Idempotent = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ProjectsWrite)]
     [Description("Borra una Instance ephemeral (preview). Idempotente: si ya no existe, devuelve ok. " +
         "Emite los integration events para que Proxy/Containers/Cloudflare limpien cascada.")]
     public async Task<object> DeletePreviewAsync(
@@ -65,6 +67,7 @@ public sealed class PreviewsTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_set_environment_mapping", Destructive = false, Idempotent = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ProjectsWrite)]
     [Description("Reemplaza el mapping Environment→Branch de un Template. Pasar lista vacía limpia el mapping. " +
         "Ejemplo: template_id='tpl_abc', mappings=[{environment:'production',branch:'main'},{environment:'staging',branch:'develop'}].")]
     public async Task<object> SetEnvironmentMappingAsync(
@@ -91,6 +94,7 @@ public sealed class PreviewsTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_set_auto_preview", Destructive = false, Idempotent = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ProjectsWrite)]
     [Description("Habilita o deshabilita el auto-create de Instances ephemerals al recibir un pull_request webhook."
         + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
     public async Task<object> SetAutoPreviewAsync(
@@ -117,6 +121,7 @@ public sealed class PreviewsTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_update_user_profile", Destructive = false, Idempotent = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.UsersWrite)]
     [Description("Actualiza el profile del propio usuario: por ahora solo gitHubUsername. " +
         "El handle se usa para mapear PR.user.login → User al crear previews."
         + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]

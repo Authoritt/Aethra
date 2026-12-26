@@ -11,6 +11,7 @@ namespace Aethra.Modules.Mcp.Tools;
 public sealed class VmsTools(IMediator mediator, IMcpCallerContext caller)
 {
     [McpServerTool(Name = "aethra_list_vms", ReadOnly = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.VmsRead)]
     [Description("Lista las VMs registradas con su estado (Connected/Disconnected) e info reportada (CPU, RAM, hostname).")]
     public async Task<object> ListAsync(CancellationToken ct)
     {
@@ -23,6 +24,7 @@ public sealed class VmsTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_cluster_disk_overview", ReadOnly = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.VmsRead)]
     [Description("Resumen de disco RAÍZ por VM del clúster: total/libre y % libre de cada nodo, total "
         + "distribuible (suma del libre de los Connected) y qué nodos tienen capacidad de sobra. Sirve para "
         + "decidir dónde distribuir backups/artefactos (satellite://auto va al nodo Connected con más disco "
@@ -71,6 +73,7 @@ public sealed class VmsTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_get_vm", ReadOnly = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.VmsRead)]
     [Description("Detalle de una VM por ID.")]
     public async Task<object> GetAsync(
         [Description("ID de la VM (formato 'vm_...').")] string vmId,
@@ -85,6 +88,7 @@ public sealed class VmsTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_set_vm_accepts_previews", Destructive = false, Idempotent = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.VmsWrite)]
     [Description("Marca si una VM acepta despliegues de PREVIEW (entornos efímeros por PR/branch). "
         + "true = la VM es candidata para correr previews; false = sólo workloads permanentes."
         + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
