@@ -242,9 +242,11 @@ public sealed class RenciSshProvisioner(
                 return Fail("systemd_write_failed", $"Escribir unit falló: {unitLog}", progress);
             }
 
-            progress.Report("systemctl daemon-reload && enable --now aethra-satellite…");
+            // `restart` y no `enable --now`: si el servicio ya corría (reinstalación o reintento), `--now` no
+            // lo toca y seguiría con el token anterior, que ya no vale.
+            progress.Report("systemctl daemon-reload && enable && restart aethra-satellite…");
             var (svcOk, svcLog) = await RunAsync(client,
-                "sudo -n systemctl daemon-reload && sudo -n systemctl enable --now aethra-satellite",
+                "sudo -n systemctl daemon-reload && sudo -n systemctl enable aethra-satellite && sudo -n systemctl restart aethra-satellite",
                 progress, cancellationToken);
             if (!svcOk)
             {

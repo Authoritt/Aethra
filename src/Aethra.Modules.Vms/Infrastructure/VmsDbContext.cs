@@ -10,10 +10,12 @@ public sealed class VmsDbContext(DbContextOptions<VmsDbContext> options) : Aethr
     public override string SchemaName => "vms";
 
     public DbSet<Vm> Vms => Set<Vm>();
+    public DbSet<InstallationJob> InstallationJobs => Set<InstallationJob>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
         modelBuilder.ApplyConfiguration(new VmConfiguration());
+        modelBuilder.ApplyConfiguration(new InstallationJobConfiguration());
     }
 }

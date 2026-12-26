@@ -20,7 +20,6 @@ public sealed class SshHostKeyHandlerTests
     private const string DifferentFp = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
     private readonly FakeClock _clock = new(DateTimeOffset.UtcNow);
-    private readonly FakeJobQueue _queue = new();
     private readonly FakeCodec _codec = new();
     private readonly IConfiguration _config = new ConfigurationBuilder().Build();
 
@@ -55,7 +54,7 @@ public sealed class SshHostKeyHandlerTests
         using var db = CreateDb();
         var vm = SeedVm(db, "unpinned-vm", pinnedFp: null);
 
-        var handler = new AutoInstallSatelliteHandler(db, _clock, _codec, _queue, _config);
+        var handler = new AutoInstallSatelliteHandler(db, _clock, _codec, _config);
         var creds = new SshCredentialsInput("10.0.0.5", 22, "root", "password", "pass123");
         var cmd = new AutoInstallSatelliteCommand(vm.Id.ToString(), creds, false, "docker");
 
@@ -63,7 +62,7 @@ public sealed class SshHostKeyHandlerTests
 
         result.IsSuccess.Should().BeFalse();
         result.Error.Code.Should().Be("ssh.host_key_required");
-        _queue.EnqueuedJobs.Should().BeEmpty();
+        db.InstallationJobs.Should().BeEmpty();
     }
 
     [Fact]
@@ -72,7 +71,7 @@ public sealed class SshHostKeyHandlerTests
         using var db = CreateDb();
         var vm = SeedVm(db, "unpinned-vm-2", pinnedFp: null);
 
-        var handler = new AutoInstallSatelliteHandler(db, _clock, _codec, _queue, _config);
+        var handler = new AutoInstallSatelliteHandler(db, _clock, _codec, _config);
         var creds = new SshCredentialsInput("10.0.0.5", 22, "root", "password", "pass123");
         var cmd = new AutoInstallSatelliteCommand(
             VmId: vm.Id.ToString(),
@@ -87,8 +86,8 @@ public sealed class SshHostKeyHandlerTests
         result.IsSuccess.Should().BeTrue();
         result.Value.Status.Should().Be("Installing");
 
-        _queue.EnqueuedJobs.Should().ContainSingle();
-        _queue.EnqueuedJobs[0].Options.ExpectedHostKeyFingerprint.Should().Be(PinnedFp);
+        var job = await db.InstallationJobs.SingleAsync();
+        job.ExpectedHostKeyFingerprint.Should().Be(PinnedFp);
     }
 
     [Fact]
@@ -97,7 +96,7 @@ public sealed class SshHostKeyHandlerTests
         using var db = CreateDb();
         var vm = SeedVm(db, "pinned-vm", pinnedFp: PinnedFp);
 
-        var handler = new AutoInstallSatelliteHandler(db, _clock, _codec, _queue, _config);
+        var handler = new AutoInstallSatelliteHandler(db, _clock, _codec, _config);
         var creds = new SshCredentialsInput("10.0.0.5", 22, "root", "password", "pass123");
         var cmd = new AutoInstallSatelliteCommand(
             VmId: vm.Id.ToString(),
@@ -112,7 +111,7 @@ public sealed class SshHostKeyHandlerTests
 
         result.IsSuccess.Should().BeFalse();
         result.Error.Code.Should().Be("ssh.host_key_mismatch");
-        _queue.EnqueuedJobs.Should().BeEmpty();
+        db.InstallationJobs.Should().BeEmpty();
     }
 
     [Fact]
@@ -121,7 +120,7 @@ public sealed class SshHostKeyHandlerTests
         using var db = CreateDb();
         var vm = SeedVm(db, "pinned-vm-rotate", pinnedFp: PinnedFp);
 
-        var handler = new AutoInstallSatelliteHandler(db, _clock, _codec, _queue, _config);
+        var handler = new AutoInstallSatelliteHandler(db, _clock, _codec, _config);
         var creds = new SshCredentialsInput("10.0.0.5", 22, "root", "password", "pass123");
         var cmd = new AutoInstallSatelliteCommand(
             VmId: vm.Id.ToString(),
@@ -135,8 +134,8 @@ public sealed class SshHostKeyHandlerTests
         var result = await handler.Handle(cmd, CancellationToken.None);
 
         result.IsSuccess.Should().BeTrue();
-        _queue.EnqueuedJobs.Should().ContainSingle();
-        _queue.EnqueuedJobs[0].Options.ExpectedHostKeyFingerprint.Should().Be(NewRotatedFp);
+        var job = await db.InstallationJobs.SingleAsync();
+        job.ExpectedHostKeyFingerprint.Should().Be(NewRotatedFp);
     }
 
     [Fact]
@@ -145,14 +144,14 @@ public sealed class SshHostKeyHandlerTests
         using var db = CreateDb();
         var vm = SeedVm(db, "reinstall-unpinned", pinnedFp: null, withSavedCreds: true);
 
-        var handler = new ReinstallSatelliteHandler(db, _clock, _codec, _queue, _config);
+        var handler = new ReinstallSatelliteHandler(db, _clock, _config);
         var cmd = new ReinstallSatelliteCommand(vm.Id.ToString(), false, "docker");
 
         var result = await handler.Handle(cmd, CancellationToken.None);
 
         result.IsSuccess.Should().BeFalse();
         result.Error.Code.Should().Be("ssh.host_key_required");
-        _queue.EnqueuedJobs.Should().BeEmpty();
+        db.InstallationJobs.Should().BeEmpty();
     }
 
     [Fact]
@@ -161,14 +160,14 @@ public sealed class SshHostKeyHandlerTests
         using var db = CreateDb();
         var vm = SeedVm(db, "reinstall-pinned", pinnedFp: PinnedFp, withSavedCreds: true);
 
-        var handler = new ReinstallSatelliteHandler(db, _clock, _codec, _queue, _config);
+        var handler = new ReinstallSatelliteHandler(db, _clock, _config);
         var cmd = new ReinstallSatelliteCommand(vm.Id.ToString(), false, "docker");
 
         var result = await handler.Handle(cmd, CancellationToken.None);
 
         result.IsSuccess.Should().BeTrue();
-        _queue.EnqueuedJobs.Should().ContainSingle();
-        _queue.EnqueuedJobs[0].Options.ExpectedHostKeyFingerprint.Should().Be(PinnedFp);
+        var job = await db.InstallationJobs.SingleAsync();
+        job.ExpectedHostKeyFingerprint.Should().Be(PinnedFp);
     }
 
     [Fact]
@@ -270,20 +269,6 @@ public sealed class SshHostKeyHandlerTests
     private sealed class FakeClock(DateTimeOffset now) : IClock
     {
         public DateTimeOffset UtcNow => now;
-    }
-
-    private sealed class FakeJobQueue : IInstallationJobQueue
-    {
-        public List<InstallationJob> EnqueuedJobs { get; } = [];
-
-        public ValueTask EnqueueAsync(InstallationJob job, CancellationToken cancellationToken)
-        {
-            EnqueuedJobs.Add(job);
-            return ValueTask.CompletedTask;
-        }
-
-        public IAsyncEnumerable<InstallationJob> ReadAllAsync(CancellationToken cancellationToken)
-            => throw new NotImplementedException();
     }
 
     private sealed class FakeCodec : ISshCredentialsCodec
