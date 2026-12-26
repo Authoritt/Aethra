@@ -11,7 +11,14 @@ namespace Aethra.Modules.Identity.Infrastructure;
 public sealed class SingleUserStore
 {
     public string AdminEmail { get; }
-    private readonly string _hash;
+    private readonly string? _hash;
+
+    /// <summary>
+    /// GH #141: sin <c>AdminPasswordHash</c> ni <c>AdminPasswordSeed</c> no hay credencial de bootstrap y se
+    /// rechaza cualquier contraseña. No existe contraseña por defecto en ningún entorno: producción corre con
+    /// <c>ASPNETCORE_ENVIRONMENT=Development</c>, así que mirar el entorno tampoco la haría segura.
+    /// </summary>
+    public bool HasCredential => _hash is not null;
 
     public SingleUserStore(IOptions<IdentityOptions> options)
     {
@@ -26,12 +33,6 @@ public sealed class SingleUserStore
         {
             _hash = PasswordHasher.Hash(opts.AdminPasswordSeed);
         }
-        else
-        {
-            // F0: cuando no hay credencial configurada, se acepta una por defecto SOLO en Development.
-            // El host loguea una advertencia visible al arrancar.
-            _hash = PasswordHasher.Hash("aethra-dev");
-        }
     }
 
     public bool ValidateCredentials(string email, string password)
@@ -40,7 +41,7 @@ public sealed class SingleUserStore
         {
             return false;
         }
-        return PasswordHasher.Verify(password, _hash);
+        return _hash is not null && PasswordHasher.Verify(password, _hash);
     }
 
     public async ValueTask<bool> ValidateCredentialsAsync(
@@ -51,7 +52,7 @@ public sealed class SingleUserStore
     {
         ArgumentNullException.ThrowIfNull(attemptLimiter);
 
-        if (string.IsNullOrWhiteSpace(email))
+        if (_hash is null || string.IsNullOrWhiteSpace(email))
         {
             return false;
         }

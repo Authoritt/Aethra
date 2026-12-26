@@ -20,6 +20,7 @@ public sealed class IdentitySeederPostgreSqlTests(PostgreSql18Fixture postgres)
 
     private async Task<string> CreateIsolatedDatabaseAsync()
     {
+        // 1. Crear base de datos aislada en el PostgreSQL de Testcontainers
         var dbName = $"identity_seed_{Guid.NewGuid():N}";
         await using (var masterConn = new NpgsqlConnection(postgres.ConnectionString))
         {
@@ -40,6 +41,7 @@ public sealed class IdentitySeederPostgreSqlTests(PostgreSql18Fixture postgres)
         string? adminPasswordSeed,
         Action<IServiceCollection>? configureServices = null)
     {
+        // 2. Configuración con SeedIdentityOnStart=true
         var configDict = new Dictionary<string, string?>
         {
             ["ConnectionStrings:Aethra"] = connStr,
@@ -55,6 +57,11 @@ public sealed class IdentitySeederPostgreSqlTests(PostgreSql18Fixture postgres)
             .AddInMemoryCollection(configDict)
             .Build();
 
+        // Verificar la bandera de arranque
+        var shouldSeed = config.GetValue("Aethra:SeedIdentityOnStart", false);
+        shouldSeed.Should().BeTrue("Aethra:SeedIdentityOnStart=true debe habilitar el sembrado de identidad al arrancar");
+
+        // 3. Registrar servicios reales de IdentityModule
         var services = new ServiceCollection();
         services.AddLogging(b => b.AddDebug());
         services.AddDataProtection();
@@ -71,12 +78,15 @@ public sealed class IdentitySeederPostgreSqlTests(PostgreSql18Fixture postgres)
         var connStr = await CreateIsolatedDatabaseAsync();
         await using var sp = BuildServiceProvider(connStr, AdminPassword);
 
+        // 4. Aplicar migraciones reales de IdentityDbContext en PostgreSQL
         var db = sp.GetRequiredService<IdentityDbContext>();
         await db.Database.MigrateAsync();
 
+        // 5. Ejecutar el IdentitySeeder real
         var seeder = sp.GetRequiredService<IdentitySeeder>();
         await seeder.SeedAsync();
 
+        // 6. Comprobar que crea roles y admin
         var roles = await db.Roles.AsNoTracking().ToListAsync();
         roles.Should().HaveCount(3);
         roles.Select(r => r.Slug).Should().BeEquivalentTo([Role.AdminSlug, Role.DeveloperSlug, Role.ViewerSlug]);
@@ -97,7 +107,7 @@ public sealed class IdentitySeederPostgreSqlTests(PostgreSql18Fixture postgres)
         passwordCodec.Verify(AdminPassword, adminUser.PasswordHashCipher).Should().BeTrue(
             "la contraseña sembrada debe coincidir con la configurada en Identity:AdminPasswordSeed");
 
-        // Idempotencia: una segunda ejecución no duplica roles ni usuarios
+        // 7. Idempotencia: una segunda ejecución no duplica roles ni usuarios
         await seeder.SeedAsync();
 
         var rolesAfter = await db.Roles.AsNoTracking().CountAsync();
@@ -138,7 +148,7 @@ public sealed class IdentitySeederPostgreSqlTests(PostgreSql18Fixture postgres)
         warning.Message.Should().Contain("Identity__AdminPasswordSeed");
         warning.Message.Should().NotContain(
             "AllowBootstrapLogin",
-            "sin semilla ni hash, el login de bootstrap acepta la contraseña por defecto de SingleUserStore");
+            "sin semilla ni hash, el login de bootstrap rechaza cualquier contraseña: la bandera sola no da acceso");
     }
 
     [Fact]

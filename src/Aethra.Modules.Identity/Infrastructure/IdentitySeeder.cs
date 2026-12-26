@@ -128,7 +128,7 @@ public sealed class IdentitySeeder(
                 if (string.IsNullOrWhiteSpace(opts.AdminPasswordSeed))
                 {
                     // No se sugiere Identity:AllowBootstrapLogin: sin semilla ni hash, SingleUserStore
-                    // acepta la contraseña pública por defecto, que es justo lo que este cambio cierra.
+                    // rechaza cualquier contraseña (#141), así que la bandera sola no daría acceso.
                     logger.LogWarning(
                         AdminSeedMissing,
                         "Identity seeder: no se configuró 'Identity:AdminPasswordSeed'. Se aseguraron los roles builtin pero no se creó ningún usuario inicial. Para crear el primer admin, defina la variable de entorno 'Identity__AdminPasswordSeed' y reinicie el servicio (solo se usa mientras no exista ningún usuario).");
