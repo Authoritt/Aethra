@@ -219,16 +219,18 @@ internal sealed class EfPreviewInstanceCoordinator(
         }
 
         var removedId = instance.Id.ToString();
-        // Emitir event de remove para que Proxy/Containers limpien antes de borrar la fila.
-        await outbox.EnqueueAsync(new InstanceRemovedIntegrationEvent(
-            InstanceId: removedId,
-            AutoHostname: instance.AutoHostname,
-            CustomDomain: instance.CustomDomain,
-            RemovedAt: clock.UtcNow,
-            ServiceHostnames: Aethra.Modules.Projects.UseCases.Instances.Commands.DeleteInstanceHandler.ServiceHostnamesOf(instance)), ct).ConfigureAwait(false);
+        await db.DeleteWithScopedConfigurationAsync([removedId], async () =>
+        {
+            // Emitir event de remove para que Proxy/Containers limpien antes de borrar la fila.
+            await outbox.EnqueueAsync(new InstanceRemovedIntegrationEvent(
+                InstanceId: removedId,
+                AutoHostname: instance.AutoHostname,
+                CustomDomain: instance.CustomDomain,
+                RemovedAt: clock.UtcNow,
+                ServiceHostnames: Aethra.Modules.Projects.UseCases.Instances.Commands.DeleteInstanceHandler.ServiceHostnamesOf(instance)), ct).ConfigureAwait(false);
 
-        db.Instances.Remove(instance);
-        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+            db.Instances.Remove(instance);
+        }, ct).ConfigureAwait(false);
 
         return new PreviewTeardownResult(PreviewTeardownStatus.Removed, removedId);
     }

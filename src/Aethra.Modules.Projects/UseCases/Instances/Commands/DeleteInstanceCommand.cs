@@ -54,17 +54,19 @@ internal sealed class DeleteInstanceHandler(
             .ConfigureAwait(false);
         var containerNames = ResolveContainerNames(instance.Slug, instance.ContainerName, template);
 
-        await outbox.EnqueueAsync(new InstanceRemovedIntegrationEvent(
-            InstanceId: instance.Id.ToString(),
-            AutoHostname: instance.AutoHostname,
-            CustomDomain: instance.CustomDomain,
-            RemovedAt: clock.UtcNow,
-            TargetVmId: instance.TargetVmId,
-            ContainerNames: containerNames,
-            ServiceHostnames: ServiceHostnamesOf(instance)), cancellationToken).ConfigureAwait(false);
+        await db.DeleteWithScopedConfigurationAsync([instance.Id.ToString()], async () =>
+        {
+            await outbox.EnqueueAsync(new InstanceRemovedIntegrationEvent(
+                InstanceId: instance.Id.ToString(),
+                AutoHostname: instance.AutoHostname,
+                CustomDomain: instance.CustomDomain,
+                RemovedAt: clock.UtcNow,
+                TargetVmId: instance.TargetVmId,
+                ContainerNames: containerNames,
+                ServiceHostnames: ServiceHostnamesOf(instance)), cancellationToken).ConfigureAwait(false);
 
-        db.Instances.Remove(instance);
-        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            db.Instances.Remove(instance);
+        }, cancellationToken).ConfigureAwait(false);
         return Result.Success();
     }
 

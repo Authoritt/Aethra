@@ -45,33 +45,27 @@ internal sealed class DeleteTemplateHandler(
                 $"El template tiene {instances.Count} instancia(s). Confirma el borrado en cascada (force).");
         }
 
-        foreach (var inst in instances)
-        {
-            await outbox.EnqueueAsync(new InstanceRemovedIntegrationEvent(
-                InstanceId: inst.Id.ToString(),
-                AutoHostname: inst.AutoHostname,
-                CustomDomain: inst.CustomDomain,
-                RemovedAt: clock.UtcNow,
-                TargetVmId: inst.TargetVmId,
-                ContainerNames: DeleteInstanceHandler.ResolveContainerNames(
-                    inst.Slug, inst.ContainerName, template),
-                ServiceHostnames: DeleteInstanceHandler.ServiceHostnamesOf(inst)), cancellationToken).ConfigureAwait(false);
-        }
-
         var scopeIds = new List<string> { templateId.ToString() };
         scopeIds.AddRange(instances.Select(i => i.Id.ToString()));
 
-        var strategy = db.Database.CreateExecutionStrategy();
-        await strategy.ExecuteAsync(async () =>
+        await db.DeleteWithScopedConfigurationAsync(scopeIds, async () =>
         {
-            await using var tx = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-            await db.EnvironmentVariables.Where(e => scopeIds.Contains(e.ScopeId)).ExecuteDeleteAsync(cancellationToken).ConfigureAwait(false);
-            await db.Secrets.Where(s => scopeIds.Contains(s.ScopeId)).ExecuteDeleteAsync(cancellationToken).ConfigureAwait(false);
+            foreach (var inst in instances)
+            {
+                await outbox.EnqueueAsync(new InstanceRemovedIntegrationEvent(
+                    InstanceId: inst.Id.ToString(),
+                    AutoHostname: inst.AutoHostname,
+                    CustomDomain: inst.CustomDomain,
+                    RemovedAt: clock.UtcNow,
+                    TargetVmId: inst.TargetVmId,
+                    ContainerNames: DeleteInstanceHandler.ResolveContainerNames(
+                        inst.Slug, inst.ContainerName, template),
+                    ServiceHostnames: DeleteInstanceHandler.ServiceHostnamesOf(inst)), cancellationToken).ConfigureAwait(false);
+            }
+
             db.Instances.RemoveRange(instances);
             db.Templates.Remove(template);
-            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-            await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
-        }).ConfigureAwait(false);
+        }, cancellationToken).ConfigureAwait(false);
 
         return Result.Success();
     }
