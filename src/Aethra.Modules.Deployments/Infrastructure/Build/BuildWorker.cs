@@ -1,41 +1,33 @@
+using Aethra.Modules.Deployments.Domain.Build;
+using Aethra.Modules.Deployments.Infrastructure.Jobs;
+using Aethra.Shared.Contracts.Containers;
+using Aethra.Shared.Kernel.Ids;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 namespace Aethra.Modules.Deployments.Infrastructure.Build;
 
 /// <summary>
-/// <see cref="BackgroundService"/> que consume el <see cref="IBuildJobQueue"/> en orden
-/// FIFO. Procesa builds uno por uno (no paralelo) en F9.3 para mantener simplicidad y
-/// evitar contención sobre el (futuro) satélite — un build a la vez por nodo central.
-///
-/// Cada iteración crea su propio <see cref="IServiceScope"/> para resolver un
-/// <see cref="IBuildOrchestrator"/> Scoped con su <c>DeploymentsDbContext</c> fresco.
+/// Ejecuta los builds encolados en <c>pipeline_jobs</c>, de uno en uno por proceso y en orden de llegada
+/// dentro de cada Template. Ver <see cref="PipelineWorker"/>.
 /// </summary>
 public sealed class BuildWorker(
-    IBuildJobQueue queue,
+    PipelineJobQueue queue,
+    PipelineJobOptions options,
     IServiceScopeFactory scopeFactory,
-    ILogger<BuildWorker> logger) : BackgroundService
+    ILogger<BuildWorker> logger)
+    : PipelineWorker(PipelineJobKind.Build, queue, options, scopeFactory, logger)
 {
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
-    {
-        logger.LogInformation("BuildWorker arrancando");
-        await foreach (var buildId in queue.ReadAllAsync(stoppingToken).ConfigureAwait(false))
-        {
-            using var scope = scopeFactory.CreateScope();
-            try
-            {
-                var orchestrator = scope.ServiceProvider.GetRequiredService<IBuildOrchestrator>();
-                await orchestrator.RunAsync(buildId, stoppingToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                break;
-            }
-            catch (Exception ex)
-            {
-                logger.LogError(ex, "Error procesando Build {Id}", buildId);
-            }
-        }
-    }
+    // Un build puede ir a cualquier satélite conectado; cuál, lo decide el orquestador.
+    protected override Task<bool> IsSatelliteReadyAsync(IServiceProvider services, PipelineJob job, CancellationToken ct)
+        => Task.FromResult(services.GetRequiredService<ISatelliteConnectionRegistry>().ConnectedVmIds.Count > 0);
+
+    protected override Task RunAsync(IServiceProvider services, PipelineJob job, CancellationToken ct)
+        => services.GetRequiredService<IBuildOrchestrator>().RunAsync(TargetOf(job), ct);
+
+    protected override Task AbandonAsync(IServiceProvider services, PipelineJob job, CancellationToken ct)
+        => services.GetRequiredService<IBuildOrchestrator>().AbandonAsync(TargetOf(job), ct);
+
+    private static BuildId TargetOf(PipelineJob job)
+        => AethraId.TryParse(job.TargetId, out var id) ? new BuildId(id.Value) : default;
 }

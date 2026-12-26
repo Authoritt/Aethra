@@ -1,6 +1,6 @@
 using Aethra.Modules.Deployments.Domain.Build;
 using Aethra.Modules.Deployments.Infrastructure;
-using Aethra.Modules.Deployments.Infrastructure.Build;
+using Aethra.Modules.Deployments.Infrastructure.Jobs;
 using Aethra.Modules.Deployments.UseCases.Build.Dtos;
 using Aethra.Shared.Contracts.Projects;
 using Aethra.Shared.Infrastructure.Cqrs;
@@ -36,8 +36,7 @@ public sealed class TriggerBuildValidator : AbstractValidator<TriggerBuildComman
 internal sealed class TriggerBuildHandler(
     DeploymentsDbContext db,
     ITemplateLookup templates,
-    IClock clock,
-    IBuildJobQueue queue)
+    IClock clock)
     : ICommandHandler<TriggerBuildCommand, BuildSummaryDto>
 {
     public async Task<Result<BuildSummaryDto>> Handle(TriggerBuildCommand request, CancellationToken ct)
@@ -57,12 +56,10 @@ internal sealed class TriggerBuildHandler(
             request.TriggeredBy,
             clock.UtcNow);
 
+        // El trabajo se guarda con el build: si el proceso muere aquí, o están los dos o ninguno (#76).
         db.Builds.Add(build);
+        db.PipelineJobs.Add(PipelineJob.For(build));
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
-
-        // Notificar al worker (channel in-process). Si el worker no levantó todavía, el
-        // build queda en BD con status=Queued y el recovery host lo retomará (F9.3.5).
-        await queue.EnqueueAsync(build.Id, ct).ConfigureAwait(false);
 
         return BuildDtoMapper.ToSummary(build);
     }

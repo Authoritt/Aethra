@@ -63,6 +63,11 @@ public sealed class BuildOrchestrator(
             return;
         }
 
+        if (build.Status != BuildStatus.Queued)
+        {
+            build.Restart(clock.UtcNow);
+        }
+
         var template = await templateLookup.GetByIdAsync(build.TemplateId, ct).ConfigureAwait(false);
         if (template is null)
         {
@@ -255,8 +260,8 @@ public sealed class BuildOrchestrator(
         }
         catch (OperationCanceledException)
         {
-            // El worker está cerrando — dejamos el build en estado intermedio. El recovery
-            // de F9.3.5 lo retomará.
+            // El worker se para o perdió el arrendamiento: el build queda en estado intermedio y quien
+            // retome su PipelineJob lo vuelve a empezar.
             logger.LogInformation("BuildOrchestrator: cancelado durante build {Id}", build.Id);
             throw;
         }
@@ -266,6 +271,21 @@ public sealed class BuildOrchestrator(
             FailAndPersist(build, "internal_error", ex.Message, totalStopwatch.ElapsedMilliseconds);
             await PersistAndPublishFailureAsync(build, ct).ConfigureAwait(false);
         }
+    }
+
+    public async Task AbandonAsync(BuildId buildId, CancellationToken ct)
+    {
+        var build = await db.Builds
+            .Include(b => b.Logs)
+            .FirstOrDefaultAsync(b => b.Id == buildId, ct)
+            .ConfigureAwait(false);
+        if (build is null || build.Status.IsTerminal())
+        {
+            return;
+        }
+        FailAndPersist(build, "interrupted",
+            "El build se interrumpió demasiadas veces sin terminar. Revise los logs del central.");
+        await PersistAndPublishFailureAsync(build, ct).ConfigureAwait(false);
     }
 
     private static string NormalizeRef(string gitRef) => GitRefs.ToBranchShorthand(gitRef);

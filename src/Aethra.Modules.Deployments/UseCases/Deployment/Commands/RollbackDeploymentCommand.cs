@@ -1,6 +1,6 @@
 using Aethra.Modules.Deployments.Domain.Deployment;
 using Aethra.Modules.Deployments.Infrastructure;
-using Aethra.Modules.Deployments.Infrastructure.Deployment;
+using Aethra.Modules.Deployments.Infrastructure.Jobs;
 using Aethra.Modules.Deployments.UseCases.Deployment.Dtos;
 using Aethra.Shared.Contracts.Projects;
 using Aethra.Shared.Infrastructure.Cqrs;
@@ -28,8 +28,7 @@ public sealed class RollbackDeploymentValidator : AbstractValidator<RollbackDepl
 internal sealed class RollbackDeploymentHandler(
     DeploymentsDbContext db,
     IInstanceLookup instances,
-    IClock clock,
-    IDeploymentJobQueue queue)
+    IClock clock)
     : ICommandHandler<RollbackDeploymentCommand, DeploymentSummaryDto>
 {
     public async Task<Result<DeploymentSummaryDto>> Handle(RollbackDeploymentCommand request, CancellationToken ct)
@@ -70,9 +69,8 @@ internal sealed class RollbackDeploymentHandler(
             now: clock.UtcNow);
 
         db.Deployments.Add(deployment);
+        db.PipelineJobs.Add(PipelineJob.For(deployment));
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
-
-        await queue.EnqueueAsync(deployment.Id, ct).ConfigureAwait(false);
 
         return DeploymentDtoMapper.ToSummary(deployment);
     }

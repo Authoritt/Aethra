@@ -1,4 +1,5 @@
 using Aethra.Modules.Deployments.Domain.Deployment;
+using Aethra.Modules.Deployments.Infrastructure.Jobs;
 using Aethra.Shared.Contracts.Deployments;
 using Aethra.Shared.Contracts.Projects;
 using Aethra.Shared.Kernel.Time;
@@ -15,9 +16,9 @@ namespace Aethra.Modules.Deployments.Infrastructure.Deployment;
 ///   <item>Lee <see cref="BuildCompletedIntegrationEvent.TemplateId"/>.</item>
 ///   <item>Resuelve, via <see cref="IInstanceLookup.FindByTemplateAsync"/> con <c>autoDeployOnly=true</c>,
 ///         las Instances configuradas para auto-deploy del Template.</item>
-///   <item>Por cada Instance, crea un <see cref="Deployment"/> en estado <c>Pending</c> y lo
-///         encola en el <see cref="IDeploymentJobQueue"/> para que el <see cref="DeploymentWorker"/>
-///         lo procese.</item>
+///   <item>Por cada Instance, crea un <see cref="Deployment"/> en estado <c>Pending</c> y, en el
+///         mismo <c>SaveChanges</c>, el <see cref="PipelineJob"/> que ejecutará el
+///         <see cref="DeploymentWorker"/>.</item>
 /// </list>
 ///
 /// <para>
@@ -41,7 +42,6 @@ namespace Aethra.Modules.Deployments.Infrastructure.Deployment;
 internal sealed class BuildCompletedHandler(
     DeploymentsDbContext db,
     IInstanceLookup instanceLookup,
-    IDeploymentJobQueue queue,
     IClock clock,
     ILogger<BuildCompletedHandler> logger)
     : INotificationHandler<BuildCompletedIntegrationEvent>
@@ -104,6 +104,7 @@ internal sealed class BuildCompletedHandler(
                 now: clock.UtcNow);
 
             db.Deployments.Add(deployment);
+            db.PipelineJobs.Add(PipelineJob.For(deployment));
             queuedIds.Add(deployment.Id);
         }
 
@@ -116,12 +117,6 @@ internal sealed class BuildCompletedHandler(
         }
 
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-
-        // Notificar al worker tras commit en BD: si el commit falla, no encolamos nada.
-        foreach (var id in queuedIds)
-        {
-            await queue.EnqueueAsync(id, cancellationToken).ConfigureAwait(false);
-        }
 
         logger.LogInformation(
             "BuildCompleted {BuildId} (template={Template}): fan-out a {Count} Instances con auto-deploy (skipped={Skipped})",

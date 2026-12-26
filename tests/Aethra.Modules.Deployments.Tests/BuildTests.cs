@@ -30,6 +30,19 @@ public sealed class BuildTests
         build.DomainEvents.Should().ContainSingle().Which.Should().BeOfType<BuildQueuedEvent>();
     }
 
+    [Fact]
+    public void Restart_returns_an_interrupted_build_to_the_queue_but_not_a_finished_one()
+    {
+        var build = NewBuild();
+        build.Transition(BuildStatus.Cloning, Now);
+
+        build.Restart(Now);
+        build.Status.Should().Be(BuildStatus.Queued);
+
+        build.Cancel(Now);
+        build.Invoking(b => b.Restart(Now)).Should().Throw<InvalidOperationException>();
+    }
+
     [Theory]
     [InlineData("", "sha", "refs/heads/main")]
     [InlineData("tpl", "", "refs/heads/main")]

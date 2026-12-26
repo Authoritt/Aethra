@@ -1,6 +1,7 @@
 using Aethra.Modules.Deployments.Infrastructure;
 using Aethra.Modules.Deployments.Infrastructure.Build;
 using Aethra.Modules.Deployments.Infrastructure.Deployment;
+using Aethra.Modules.Deployments.Infrastructure.Jobs;
 using Aethra.Modules.Deployments.Presentation;
 using Aethra.Shared.Infrastructure.Modules;
 using Microsoft.AspNetCore.Builder;
@@ -17,9 +18,9 @@ namespace Aethra.Modules.Deployments;
 ///
 /// F9.3 entrega el pipeline completo en modo dry-run hasta F9.3.5/F9.4:
 /// <list type="bullet">
-///   <item><b>Build</b> (A7): cola in-process + orquestador + worker, endpoints <c>/api/builds</c>
+///   <item><b>Build</b> (A7): cola durable + orquestador + worker, endpoints <c>/api/builds</c>
 ///         y webhook <c>/webhooks/git</c>.</item>
-///   <item><b>Deployment</b> (A8): cola in-process + orquestador + worker, endpoints
+///   <item><b>Deployment</b> (A8): cola durable + orquestador + worker, endpoints
 ///         <c>/api/deployments</c>. El subscriber <c>BuildCompletedHandler</c> hace fan-out
 ///         a N Deployments cuando un Build completa (MediatR autoscan del ensamblado).</item>
 /// </list>
@@ -37,12 +38,15 @@ public static class DeploymentsModule
 
         services.AddAethraModuleDbContext<DeploymentsDbContext>(conn);
 
-        // A7 — Build pipeline: cola in-process + orquestador scoped + worker BackgroundService.
         // OT-012 (H3): anti-replay del webhook de git (singleton: el registro vive en memoria).
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton<Webhooks.WebhookReplayGuard>(sp => new Webhooks.WebhookReplayGuard(sp.GetRequiredService<TimeProvider>()));
 
-        services.AddSingleton<IBuildJobQueue, InMemoryBuildJobQueue>();
+        // #76 — cola durable en BD (tabla pipeline_jobs), común a builds y deployments.
+        services.AddSingleton(new PipelineJobOptions());
+        services.AddSingleton<PipelineJobQueue>();
+
+        // A7 — Build pipeline: orquestador scoped + worker BackgroundService.
         services.AddScoped<IBuildOrchestrator, BuildOrchestrator>();
         services.AddHostedService<BuildWorker>();
 
@@ -50,10 +54,9 @@ public static class DeploymentsModule
         // crea/limpia su propio directorio temporal por invocación.
         services.AddSingleton<IBuildContextBuilder, BuildContextBuilder>();
 
-        // A8 — Deployment pipeline: cola in-process + orquestador scoped + worker BackgroundService.
+        // A8 — Deployment pipeline: orquestador scoped + worker BackgroundService.
         // El BuildCompletedHandler se registra automáticamente vía MediatR autoscan en Program.cs
         // (scanea todos los assemblies de Aethra.Modules.*).
-        services.AddSingleton<IDeploymentJobQueue, InMemoryDeploymentJobQueue>();
         services.AddScoped<IDeploymentOrchestrator, DeploymentOrchestrator>();
         services.AddHostedService<DeploymentWorker>();
 

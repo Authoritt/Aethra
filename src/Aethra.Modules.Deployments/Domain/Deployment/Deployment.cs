@@ -122,6 +122,24 @@ public sealed class Deployment : AggregateRoot<DeploymentId>
     }
 
     /// <summary>
+    /// Vuelve a <see cref="DeploymentStatus.Pending"/> un deployment que quedó a medias porque el proceso
+    /// que lo ejecutaba se paró. Conserva <see cref="OldContainerId"/> y <see cref="OldImageRef"/>: el
+    /// contenedor que haya ahora puede ser el nuevo, y el rollback tiene que volver al anterior.
+    /// </summary>
+    public void Restart(DateTimeOffset now)
+    {
+        if (Status.IsTerminal())
+        {
+            throw new InvalidOperationException($"No se puede reiniciar en estado {Status}.");
+        }
+        var from = Status;
+        Status = DeploymentStatus.Pending;
+        NewContainerId = null;
+        AppendLog(DeploymentLogLevel.Warn, "pending", $"Interrumpido en {from}: se vuelve a empezar", now);
+        Raise(new DeploymentStatusChangedDomainEvent(Id, from, DeploymentStatus.Pending));
+    }
+
+    /// <summary>
     /// Registra la referencia al contenedor previo del Instance (captura para rollback).
     /// Llamado por el orquestador justo antes de iniciar el swap. <paramref name="containerId"/>
     /// y <paramref name="imageRef"/> pueden venir vacíos en deploys "primera vez" cuando el

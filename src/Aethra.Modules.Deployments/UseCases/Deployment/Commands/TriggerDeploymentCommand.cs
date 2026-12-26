@@ -1,7 +1,7 @@
 using Aethra.Modules.Deployments.Domain.Build;
 using Aethra.Modules.Deployments.Domain.Deployment;
 using Aethra.Modules.Deployments.Infrastructure;
-using Aethra.Modules.Deployments.Infrastructure.Deployment;
+using Aethra.Modules.Deployments.Infrastructure.Jobs;
 using Aethra.Modules.Deployments.UseCases.Deployment.Dtos;
 using Aethra.Shared.Contracts.Projects;
 using Aethra.Shared.Infrastructure.Cqrs;
@@ -37,8 +37,7 @@ public sealed class TriggerDeploymentValidator : AbstractValidator<TriggerDeploy
 internal sealed class TriggerDeploymentHandler(
     DeploymentsDbContext db,
     IInstanceLookup instances,
-    IClock clock,
-    IDeploymentJobQueue queue)
+    IClock clock)
     : ICommandHandler<TriggerDeploymentCommand, DeploymentSummaryDto>
 {
     public async Task<Result<DeploymentSummaryDto>> Handle(TriggerDeploymentCommand request, CancellationToken ct)
@@ -80,9 +79,8 @@ internal sealed class TriggerDeploymentHandler(
             now: clock.UtcNow);
 
         db.Deployments.Add(deployment);
+        db.PipelineJobs.Add(PipelineJob.For(deployment));
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
-
-        await queue.EnqueueAsync(deployment.Id, ct).ConfigureAwait(false);
 
         return DeploymentDtoMapper.ToSummary(deployment);
     }
