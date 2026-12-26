@@ -1823,7 +1823,7 @@
         "breadcrumb_parent": "Notificaciones",
         "breadcrumb": "Historial",
         "title": "Historial de entregas",
-        "description": "Últimas 100 notificaciones enviadas o intentadas. Las Pending se reintentarán según el backoff del dispatcher.",
+        "description": "Últimas 100 notificaciones enviadas o intentadas. Las Pending se reintentarán según el backoff del dispatcher. Unknown: el envío empezó pero su resultado no se guardó; puede haber llegado, así que no se reenvía.",
         "load_error": "No se pudo cargar el historial.",
         "empty_title": "Sin entregas registradas",
         "empty_description": "No hay notificaciones disparadas todavía. Activá monitores o builds para verlas aparecer.",

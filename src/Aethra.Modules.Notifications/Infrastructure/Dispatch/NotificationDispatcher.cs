@@ -14,7 +14,7 @@ namespace Aethra.Modules.Notifications.Infrastructure.Dispatch;
 /// <summary>
 /// BackgroundService que polea <see cref="NotificationDelivery"/> Pending cada 5s y dispara
 /// segun el tipo del canal. Reintentos con backoff exponencial + jitter, max 5 attempts, despues
-/// queda marcada Failed permanente.
+/// queda marcada Failed permanente. Cada entrega se reserva en la base antes de enviarse (GH-64).
 /// </summary>
 public sealed class NotificationDispatcher(
     IServiceScopeFactory scopeFactory,
@@ -26,6 +26,21 @@ public sealed class NotificationDispatcher(
     private const int MaxAttempts = 5;
     private const int PollIntervalMs = 5_000;
     private const int BatchSize = 25;
+
+    /// <summary>Cuánto se reserva una entrega antes de darla por ambigua.</summary>
+    internal static readonly TimeSpan SendLease = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan SendTimeout = TimeSpan.FromSeconds(60);
+
+    private const string IdempotencyHeader = "Idempotency-Key";
+
+    private const string AmbiguousRetried =
+        "El resultado del envío anterior no se guardó; se reintenta con la misma Idempotency-Key.";
+    private const string AmbiguousNotRetried =
+        "El resultado del envío no se guardó: puede haberse entregado. No se reenvía para no duplicarlo.";
+
+    /// <summary>Esperas entre intentos de guardar un resultado ya conocido.</summary>
+    internal IReadOnlyList<TimeSpan> OutcomeRetryDelays { get; init; } =
+        [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(15)];
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -53,55 +68,136 @@ public sealed class NotificationDispatcher(
         }
     }
 
-    private async Task ProcessBatchAsync(CancellationToken ct)
+    internal async Task ProcessBatchAsync(CancellationToken ct)
     {
-        await using var scope = scopeFactory.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<NotificationsDbContext>();
-        var now = clock.UtcNow;
+        await RecoverExpiredLeasesAsync(ct).ConfigureAwait(false);
 
-        var pending = await db.NotificationDeliveries
-            .Where(d => d.Status == NotificationDeliveryStatus.Pending
-                && (d.NextAttemptAt == null || d.NextAttemptAt <= now))
-            .OrderBy(d => d.CreatedAt)
-            .Take(BatchSize)
-            .ToListAsync(ct)
-            .ConfigureAwait(false);
+        List<NotificationDelivery> pending;
+        Dictionary<NotificationChannelId, NotificationChannel> channels;
+        await using (var scope = scopeFactory.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<NotificationsDbContext>();
+            var now = clock.UtcNow;
+            pending = await db.NotificationDeliveries
+                .AsNoTracking()
+                .Where(d => d.Status == NotificationDeliveryStatus.Pending
+                    && (d.NextAttemptAt == null || d.NextAttemptAt <= now))
+                .OrderBy(d => d.CreatedAt)
+                .Take(BatchSize)
+                .ToListAsync(ct)
+                .ConfigureAwait(false);
 
-        if (pending.Count == 0) { return; }
+            if (pending.Count == 0) { return; }
 
-        var channelIds = pending.Select(d => d.ChannelId).Distinct().ToList();
-        var channels = await db.NotificationChannels
-            .Where(c => channelIds.Contains(c.Id))
-            .ToDictionaryAsync(c => c.Id, ct)
-            .ConfigureAwait(false);
+            var channelIds = pending.Select(d => d.ChannelId).Distinct().ToList();
+            channels = await db.NotificationChannels
+                .AsNoTracking()
+                .Where(c => channelIds.Contains(c.Id))
+                .ToDictionaryAsync(c => c.Id, ct)
+                .ConfigureAwait(false);
+        }
 
+        // Cada entrega es independiente: reserva → envío → resultado, con su propio scope. Un fallo al
+        // guardar una no borra lo que ya se sabe de las demás (GH-64).
         foreach (var delivery in pending)
         {
+            ct.ThrowIfCancellationRequested();
+            if (!await TryClaimAsync(delivery.Id, ct).ConfigureAwait(false))
+            {
+                continue; // otra réplica la reservó
+            }
+
             if (!channels.TryGetValue(delivery.ChannelId, out var channel))
             {
                 // Canal borrado mientras la entrega estaba pendiente: marcar failed permanente.
-                delivery.MarkPermanentlyFailed("Canal no existe", clock.UtcNow);
+                await RecordOutcomeAsync(delivery.Id, delivered: false, d => d.MarkPermanentlyFailed("Canal no existe", clock.UtcNow))
+                    .ConfigureAwait(false);
                 continue;
             }
             if (!channel.IsActive)
             {
-                delivery.MarkPermanentlyFailed("Canal inactivo", clock.UtcNow);
+                await RecordOutcomeAsync(delivery.Id, delivered: false, d => d.MarkPermanentlyFailed("Canal inactivo", clock.UtcNow))
+                    .ConfigureAwait(false);
                 continue;
             }
 
-            await TryDeliverAsync(delivery, channel, ct).ConfigureAwait(false);
+            await DeliverClaimedAsync(delivery, channel).ConfigureAwait(false);
         }
+    }
 
-        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+    /// <summary>
+    /// Reserva duradera previa al envío: un UPDATE condicional, así que solo una réplica gana la fila y,
+    /// si la base no responde, no sale nada.
+    /// </summary>
+    private async Task<bool> TryClaimAsync(NotificationDeliveryId id, CancellationToken ct)
+    {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<NotificationsDbContext>();
+        var now = clock.UtcNow;
+        var leaseUntil = now + SendLease;
+        var claimed = await db.NotificationDeliveries
+            .Where(d => d.Id == id
+                && d.Status == NotificationDeliveryStatus.Pending
+                && (d.NextAttemptAt == null || d.NextAttemptAt <= now))
+            .ExecuteUpdateAsync(set => set
+                .SetProperty(d => d.Status, NotificationDeliveryStatus.Sending)
+                .SetProperty(d => d.NextAttemptAt, (DateTimeOffset?)leaseUntil), ct)
+            .ConfigureAwait(false);
+        return claimed == 1;
+    }
+
+    /// <summary>
+    /// Resuelve las reservas vencidas: envíos cuyo resultado no se guardó (caída del proceso o de la base).
+    /// <list type="bullet">
+    /// <item>Webhook: se reintenta, porque el receptor recibe la misma <c>Idempotency-Key</c> y puede descartar
+    /// el duplicado.</item>
+    /// <item>Slack, Discord, Telegram y Email no tienen deduplicación: quedan <c>Unknown</c>, sin reenvío.</item>
+    /// </list>
+    /// Son UPDATE condicionales sobre el mismo instante para que varias réplicas no se pisen.
+    /// </summary>
+    private async Task RecoverExpiredLeasesAsync(CancellationToken ct)
+    {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<NotificationsDbContext>();
+        var now = clock.UtcNow;
+        var expired = db.NotificationDeliveries
+            .Where(d => d.Status == NotificationDeliveryStatus.Sending && d.NextAttemptAt <= now);
+
+        var retried = await expired
+            .Where(d => d.Attempts + 1 < MaxAttempts
+                && db.NotificationChannels.Any(c => c.Id == d.ChannelId && c.Type == NotificationChannelType.Webhook))
+            .ExecuteUpdateAsync(set => set
+                .SetProperty(d => d.Status, NotificationDeliveryStatus.Pending)
+                .SetProperty(d => d.Attempts, d => d.Attempts + 1)
+                .SetProperty(d => d.NextAttemptAt, (DateTimeOffset?)now)
+                .SetProperty(d => d.Error, AmbiguousRetried), ct)
+            .ConfigureAwait(false);
+
+        var unknown = await expired
+            .ExecuteUpdateAsync(set => set
+                .SetProperty(d => d.Status, NotificationDeliveryStatus.Unknown)
+                .SetProperty(d => d.Attempts, d => d.Attempts + 1)
+                .SetProperty(d => d.NextAttemptAt, (DateTimeOffset?)null)
+                .SetProperty(d => d.Error, AmbiguousNotRetried), ct)
+            .ConfigureAwait(false);
+
+        if (retried + unknown > 0)
+        {
+            logger.LogWarning(
+                "NotificationDispatcher: {Total} envíos sin resultado guardado; {Retried} webhooks se reintentan con la misma Idempotency-Key y {Unknown} quedan Unknown (no se reenvían).",
+                retried + unknown, retried, unknown);
+        }
     }
 
     public async Task<(bool ok, string? error)> TryDeliverOneAsync(
         NotificationDelivery delivery, NotificationChannel channel, CancellationToken ct)
     {
+        // Acotado muy por debajo de SendLease: una reserva no puede vencer con el envío todavía en curso.
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(SendTimeout);
         try
         {
-            await DispatchByTypeAsync(channel, delivery.EventType, delivery.Payload, ct)
-                .ConfigureAwait(false);
+            await DispatchByTypeAsync(channel, delivery, timeout.Token).ConfigureAwait(false);
             return (true, null);
         }
         catch (Exception ex)
@@ -110,19 +206,22 @@ public sealed class NotificationDispatcher(
         }
     }
 
-    private async Task TryDeliverAsync(NotificationDelivery delivery, NotificationChannel channel, CancellationToken ct)
+    private async Task DeliverClaimedAsync(NotificationDelivery delivery, NotificationChannel channel)
     {
-        var (ok, error) = await TryDeliverOneAsync(delivery, channel, ct).ConfigureAwait(false);
+        // Sin el token de parada: cortar un envío en curso lo volvería ambiguo. Lo acota SendTimeout.
+        var (ok, error) = await TryDeliverOneAsync(delivery, channel, CancellationToken.None).ConfigureAwait(false);
         if (ok)
         {
-            delivery.MarkSent(clock.UtcNow);
-            channel.MarkDelivered(clock.UtcNow);
+            var sentAt = clock.UtcNow;
+            await RecordOutcomeAsync(delivery.Id, delivered: true, d => d.MarkSent(sentAt)).ConfigureAwait(false);
+            await TouchChannelAsync(channel.Id, sentAt).ConfigureAwait(false);
             return;
         }
 
         if (delivery.Attempts + 1 >= MaxAttempts)
         {
-            delivery.MarkPermanentlyFailed(error ?? "unknown", clock.UtcNow);
+            await RecordOutcomeAsync(delivery.Id, delivered: false, d => d.MarkPermanentlyFailed(error ?? "unknown", clock.UtcNow))
+                .ConfigureAwait(false);
             logger.LogWarning(
                 "NotificationDelivery {Id} failed permanente tras {Attempts} attempts: {Error}",
                 delivery.Id, delivery.Attempts + 1, error);
@@ -130,15 +229,75 @@ public sealed class NotificationDispatcher(
         else
         {
             var backoff = ComputeBackoff(delivery.Attempts);
-            delivery.MarkAttemptFailed(error ?? "unknown", clock.UtcNow + backoff, clock.UtcNow);
+            await RecordOutcomeAsync(delivery.Id, delivered: false,
+                    d => d.MarkAttemptFailed(error ?? "unknown", clock.UtcNow + backoff, clock.UtcNow))
+                .ConfigureAwait(false);
             logger.LogInformation(
                 "NotificationDelivery {Id} attempt {Attempt} failed, retry en {Seconds}s: {Error}",
-                delivery.Id, delivery.Attempts, backoff.TotalSeconds, error);
+                delivery.Id, delivery.Attempts + 1, backoff.TotalSeconds, error);
         }
     }
 
-    private async Task DispatchByTypeAsync(NotificationChannel channel, string eventType, string payload, CancellationToken ct)
+    /// <summary>
+    /// Guarda el resultado de UNA entrega en su propia transacción, reintentando mientras el proceso
+    /// todavía lo sabe. Si no se consigue, la fila sigue <c>Sending</c> y la resuelve
+    /// <see cref="RecoverExpiredLeasesAsync"/>, nunca el reintento ordinario.
+    /// </summary>
+    private async Task RecordOutcomeAsync(NotificationDeliveryId id, bool delivered, Action<NotificationDelivery> apply)
     {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                await using var scope = scopeFactory.CreateAsyncScope();
+                var db = scope.ServiceProvider.GetRequiredService<NotificationsDbContext>();
+                var delivery = await db.NotificationDeliveries.FirstOrDefaultAsync(d => d.Id == id)
+                    .ConfigureAwait(false);
+                // Un fallo tardío no pisa lo que otra réplica ya resolvió; una entrega confirmada sí cuenta siempre.
+                if (delivery is null || (!delivered && delivery.Status != NotificationDeliveryStatus.Sending))
+                {
+                    return;
+                }
+                apply(delivery);
+                await db.SaveChangesAsync().ConfigureAwait(false);
+                return;
+            }
+            catch (Exception ex) when (attempt < OutcomeRetryDelays.Count)
+            {
+                logger.LogWarning(ex, "NotificationDelivery {Id}: no se pudo guardar el resultado, se reintenta.", id);
+                await Task.Delay(OutcomeRetryDelays[attempt]).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex,
+                    "NotificationDelivery {Id}: el resultado del envío NO quedó guardado; se tratará como ambiguo al vencer la reserva.", id);
+                return;
+            }
+        }
+    }
+
+    /// <summary>Dato informativo del canal: su fallo no debe afectar al resultado de la entrega.</summary>
+    private async Task TouchChannelAsync(NotificationChannelId id, DateTimeOffset deliveredAt)
+    {
+        try
+        {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<NotificationsDbContext>();
+            await db.NotificationChannels.Where(c => c.Id == id)
+                .ExecuteUpdateAsync(set => set
+                    .SetProperty(c => c.LastDeliveredAt, (DateTimeOffset?)deliveredAt)
+                    .SetProperty(c => c.UpdatedAt, deliveredAt))
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "NotificationChannel {Id}: no se pudo actualizar last_delivered_at.", id);
+        }
+    }
+
+    private async Task DispatchByTypeAsync(NotificationChannel channel, NotificationDelivery delivery, CancellationToken ct)
+    {
+        var (eventType, payload) = (delivery.EventType, delivery.Payload);
         var configJson = codec.Decode(channel.ConfigCipher);
         switch (channel.Type)
         {
@@ -152,7 +311,7 @@ public sealed class NotificationDispatcher(
                 await DispatchTelegramAsync(configJson, eventType, payload, ct).ConfigureAwait(false);
                 break;
             case NotificationChannelType.Webhook:
-                await DispatchWebhookAsync(configJson, eventType, payload, ct).ConfigureAwait(false);
+                await DispatchWebhookAsync(configJson, delivery.Id, eventType, payload, ct).ConfigureAwait(false);
                 break;
             case NotificationChannelType.Email:
                 await DispatchEmailAsync(configJson, channel.Name, eventType, payload, ct).ConfigureAwait(false);
@@ -187,7 +346,7 @@ public sealed class NotificationDispatcher(
         await PostJsonAsync(url, new { chat_id = cfg.ChatId, text }, ct).ConfigureAwait(false);
     }
 
-    private async Task DispatchWebhookAsync(string configJson, string eventType, string payload, CancellationToken ct)
+    private async Task DispatchWebhookAsync(string configJson, NotificationDeliveryId deliveryId, string eventType, string payload, CancellationToken ct)
     {
         var cfg = JsonSerializer.Deserialize<WebhookConfig>(configJson)
             ?? throw new InvalidOperationException("Config Webhook invalida.");
@@ -206,6 +365,13 @@ public sealed class NotificationDispatcher(
             {
                 request.Headers.TryAddWithoutValidation(k, v);
             }
+        }
+
+        // Estable entre reintentos: el receptor puede descartar un duplicado. Una cabecera configurada
+        // por el operador con ese nombre manda.
+        if (!request.Headers.Contains(IdempotencyHeader))
+        {
+            request.Headers.TryAddWithoutValidation(IdempotencyHeader, deliveryId.ToString());
         }
 
         using var response = await client.SendAsync(request, ct).ConfigureAwait(false);

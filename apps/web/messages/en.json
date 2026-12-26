@@ -1823,7 +1823,7 @@
         "breadcrumb_parent": "Notifications",
         "breadcrumb": "History",
         "title": "Delivery history",
-        "description": "Last 100 notifications sent or attempted. Pending ones will be retried according to the dispatcher backoff.",
+        "description": "Last 100 notifications sent or attempted. Pending ones will be retried according to the dispatcher backoff. Unknown means the send started but its result was not saved: it may have arrived, so it is not sent again.",
         "load_error": "Failed to load the history.",
         "empty_title": "No deliveries recorded",
         "empty_description": "No notifications fired yet. Enable monitors or builds to see them appear.",

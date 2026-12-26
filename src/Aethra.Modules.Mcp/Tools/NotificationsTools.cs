@@ -117,10 +117,11 @@ public sealed class NotificationsTools(IMediator mediator, IMcpCallerContext cal
     }
 
     [McpServerTool(Name = "aethra_list_notification_deliveries", ReadOnly = true, OpenWorld = false)]
-    [Description("Lista deliveries históricos. Filtros opcionales por channel_id y status ('Pending','Sent','Failed').")]
+    [Description("Lista deliveries históricos. Filtros opcionales por channel_id y status ('Pending','Sending','Sent','Failed','Unknown'). " +
+        "'Unknown' = el envío empezó pero su resultado no se guardó: puede haberse entregado y no se reenvía solo.")]
     public async Task<object> ListDeliveriesAsync(
         [Description("Filtrar por channel id (formato 'nch_...'). Omitir para todos.")] string? channelId,
-        [Description("Filtrar por status: 'Pending','Sent','Failed'. Omitir para todos.")] string? status,
+        [Description("Filtrar por status: 'Pending','Sending','Sent','Failed','Unknown'. Omitir para todos.")] string? status,
         [Description("Cantidad máxima (1..500). Default 50.")] int? limit,
         CancellationToken ct)
     {

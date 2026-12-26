@@ -7,12 +7,24 @@ public enum NotificationDeliveryStatus
     Pending = 0,
     Sent = 1,
     Failed = 2,
+
+    /// <summary>
+    /// Reservada ANTES del envío externo (GH-64). Mientras dura, <c>NextAttemptAt</c> es el vencimiento
+    /// de la reserva; una reserva vencida es un envío del que no se sabe si salió.
+    /// </summary>
+    Sending = 3,
+
+    /// <summary>
+    /// Terminal: el envío empezó pero su resultado no llegó a guardarse. Puede haberse entregado, así
+    /// que no se reenvía solo.
+    /// </summary>
+    Unknown = 4,
 }
 
 /// <summary>
 /// Registro de una entrega individual al canal: payload, status y reintentos. El
-/// dispatcher BackgroundService consume Pending y aplica backoff con jitter (Polly,
-/// max 5 attempts) antes de marcarlo Failed.
+/// dispatcher BackgroundService reserva cada Pending (Sending), la envía y guarda el resultado;
+/// aplica backoff con jitter (max 5 attempts) antes de marcarlo Failed.
 /// </summary>
 public sealed class NotificationDelivery : AggregateRoot<NotificationDeliveryId>
 {
@@ -59,6 +71,17 @@ public sealed class NotificationDelivery : AggregateRoot<NotificationDeliveryId>
             now);
     }
 
+    /// <summary>Reserva la entrega para enviarla ya: el poller no la toma hasta <paramref name="leaseUntil"/>.</summary>
+    public void BeginSending(DateTimeOffset leaseUntil)
+    {
+        if (Status != NotificationDeliveryStatus.Pending)
+        {
+            throw new InvalidOperationException($"No se puede enviar una entrega en estado {Status}.");
+        }
+        Status = NotificationDeliveryStatus.Sending;
+        NextAttemptAt = leaseUntil;
+    }
+
     public void MarkSent(DateTimeOffset now)
     {
         Status = NotificationDeliveryStatus.Sent;
@@ -73,7 +96,8 @@ public sealed class NotificationDelivery : AggregateRoot<NotificationDeliveryId>
         Attempts++;
         Error = Truncate(error, 2000);
         NextAttemptAt = nextAttemptAt;
-        // Status sigue Pending mientras quedan reintentos.
+        // Vuelve a Pending (o sigue) mientras quedan reintentos.
+        Status = NotificationDeliveryStatus.Pending;
     }
 
     public void MarkPermanentlyFailed(string error, DateTimeOffset now)

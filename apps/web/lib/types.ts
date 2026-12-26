@@ -1154,7 +1154,12 @@ export type NotificationChannelType =
   | "Email"
   | "Webhook";
 
-export type NotificationDeliveryStatus = "Pending" | "Sent" | "Failed";
+export type NotificationDeliveryStatus =
+  | "Pending"
+  | "Sending"
+  | "Sent"
+  | "Failed"
+  | "Unknown";
 
 export interface NotificationChannelDto {
   id: string;
