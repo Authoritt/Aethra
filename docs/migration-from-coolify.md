@@ -1,343 +1,431 @@
-# Migración Coolify → Aethra
-
-> [!WARNING]
-> **Esta guia documenta rutas que no existen. No la sigas todavia.**
->
-> Verificado contra el codigo el 2026-08-02: los endpoints de **environments** y
-> **applications** que esta guia usaba (anidados bajo un proyecto, y el grupo de
-> applications de primer nivel) NO estan registrados.
-> "Environment" existe, pero en `/api/settings/environments`, no anidado bajo el proyecto.
->
-> Seguir estos pasos da 404 desde el 1.2. Detalle y plan en el issue #15.
-> Las rutas que si existen se pueden listar desde `/openapi/v1.json` de una instancia viva.
-
-
-Guía operativa para migrar manualmente cada uno de tus proyectos desde Coolify (más Traefik, Uptime Kuma y Beszel) hacia Aethra. **No hay importer automático en MVP** — se migra proyecto a proyecto con esta secuencia, validando que cada uno queda en verde antes de pasar al siguiente.
-
-Aplica a topología típica: 3 VMs Oracle Cloud (1 controladora con Coolify + 2 satélites con Beszel agent), con dominios en Cloudflare proxied.
-
----
-
-## 0. Preparación (una sola vez)
-
-1. **Levanta Aethra** en VM-1 (controladora):
-   ```bash
-   docker compose -f deploy/docker-compose.yml up -d
-   ```
-   Espera que `aethra-api` aplique migraciones EF (10 contexts) y `aethra-web` esté listo.
-
-2. **Crea cuenta single-user**: visita `http://<vm1-ip>/auth/login` y entra con las credenciales de `Identity:DefaultUser` en `appsettings.json`.
-
-3. **Registra los satélites** desde la UI `/vms/new`:
-   - Pulsa "Agregar VM", copia el one-liner generado.
-   - SSH a VM-2 y VM-3, ejecuta el one-liner. El binario del satélite se instala como systemd unit y abre el `HubConnection` contra el central.
-   - Verifica en `/vms` que aparecen "Online" con métricas (CPU/RAM/Disk) en vivo.
-
-4. **Conecta tu zona Cloudflare**:
-   - En CF dashboard → API tokens → crea token con `Zone:Read + DNS:Edit` solo para tu zona.
-   - En Aethra `/cloudflare/new`: pega `zone_id` (lo ves en el sidebar derecho de la zona en CF dashboard) y el `api_token`. Aethra hará un fetch inicial de la zona.
-
-5. **Crea una API key para tu CLI/MCP** (opcional pero útil):
-   - `/settings/api-keys/new` → name `migracion-manual`, scopes `*` (admin durante migración; revoca después).
-   - Guarda el secret `aethra_...` UNA SOLA VEZ. Después no se puede recuperar.
-
----
-
-## 1. Por cada proyecto en Coolify
-
-### 1.1 Inventario rápido (extraer datos del Coolify actual)
-
-En el dashboard de Coolify, abre el proyecto y anota:
-
-| Dato | Dónde está en Coolify | Dónde va en Aethra |
-|---|---|---|
-| Nombre del proyecto | "Project name" | `POST /api/projects` body.name |
-| Git repo URL | "Source → Git repository" | `Application.source.git_repo_url` |
-| Branch | "Source → Branch" | `Application.source.branch` |
-| Webhook secret | "Webhooks → Secret" | `Application.source.webhook_secret` |
-| Dockerfile path | "Build → Dockerfile location" | `Application.build.dockerfile_path` |
-| Build args | "Environment → Build-time" | env vars con `is_build_time=true` |
-| Runtime env vars | "Environment → Runtime" | env vars con `is_runtime=true` |
-| Secrets | "Environment → Secret" | env vars con `is_secret=true` |
-| Dominios | "Domains" (FQDN list) | `Application.domains[]` |
-| Cloudflare records | CF Dashboard | DNS records en `/cloudflare/{zone}/records` |
-| Healthcheck | "Configuration → Healthcheck" | `Application.runtime.healthcheck` |
-| Postgres/Redis bindings | "Resources" tipo Postgres/Redis | `ServiceBinding` en F5 (ver §1.6) |
-| Notas / contexto | "Notes" (si existen) | `Note` (F6) en `/projects/{id}/notes` |
-| Uptime monitor URL | Uptime Kuma | `Monitor` (F6) en `/monitors/new` |
-
-### 1.2 Crea el Project en Aethra
-
-UI: `/projects/new`. O via curl con tu API key:
-
-```bash
-curl -X POST http://<vm1-ip>/api/projects \
-  -H "Authorization: Bearer aethra_..." \
-  -H "Content-Type: application/json" \
-  -d '{
-    "name": "Mi Proyecto",
-    "slug": "mi-proyecto",
-    "color": "#7c3aed"
-  }'
-```
-
-Anota el `project_id` devuelto (formato `prj_01H...`).
-
-Aethra crea automáticamente un Environment `production`. Si en Coolify tenías staging, crea otro:
-
+# Migración Coolify → Aethra
+
+Guía para mover tus proyectos de Coolify (y, si los usas, Traefik, Uptime Kuma y Beszel) a Aethra. No hay importador automático: se migra **un proyecto cada vez**, con Coolify sirviendo el tráfico hasta que cambias el DNS.
+
+> **Qué está comprobado.** `CoolifyMigrationGuideTests` extrae los `curl` de este documento y los ejecuta en orden contra la API real y un PostgreSQL. Si una ruta o un campo cambia, la prueba falla. En esa prueba el satélite, Cloudflare y el clonado de Git son simulados. Los comandos de `docker` y los pasos en Coolify, GitHub y el panel **no** están automatizados.
+
+## Conceptos: qué equivale a qué
+
+No hay equivalencia uno a uno. Aethra separa *qué* se construye de *para quién* y *dónde* corre:
+
 ```text
-# PASO NO VERIFICADO: la ruta que este comando usaba no existe (issue #15).
-# Se retira el curl en vez de dejarlo. Un comando que da 404 cuesta mas que
-# una linea que admite no saber, porque el lector no puede distinguir entre
-# "me equivoque yo" y "la documentacion miente".
-# Las rutas reales se listan desde /openapi/v1.json de una instancia viva.
+Project ─┬─ Template   repositorio, rama, build y servicios que lo componen
+         ├─ Client     para quién se despliega
+         └─ Instance = Template + Client + entorno + VM   (lo que de verdad corre)
 ```
-
-### 1.3 Crea cada Application
-
-Si en Coolify el proyecto era **un solo repo con un Dockerfile**: una sola Application.
-Si era **monorepo con N subdirectorios deployables**: una Application por subdirectorio (cada uno con su `base_directory` y `watch_paths`).
-
+
+| En Coolify | En Aethra | Diferencia |
+|---|---|---|
+| Project | `Project` | Solo agrupa. |
+| Application | `Template` + `Instance` | El repositorio y el build van en el Template. El dominio, las variables y la VM, en la Instance. |
+| Environment (dentro del proyecto) | Entorno del catálogo global | Se define una vez en `/settings/environments`. Cada Instance elige uno. |
+| *(no existe)* | `Client` | Obligatorio. Si no tienes varios clientes, crea uno solo para ti. |
+| Server | `Vm` con satélite | El satélite abre la conexión hacia la central; no hace falta abrir puertos. |
+| Database / Resource | `ManagedService` + `ServiceBinding` | El binding crea la base y el usuario, e inyecta las variables en la Instance. |
+| Environment variable | Variable de entorno | Puede ir en `project`, `template`, `client` o `instance`. |
+| Variable secreta | Secreto | Endpoint propio. Aethra nunca devuelve su valor. |
+| Domain (FQDN) | Dominio propio de la Instance | Exige un dominio base activo (paso 0.6). |
+| Uptime Kuma | `Monitor` | El despliegue ya crea uno para la raíz de cada dominio. |
+
+## 0. Preparación (una sola vez)
+
+### 0.1 Instala Aethra
+
+Sigue «Con Docker» en el [README](../README.es.md). El compose publica la API en el puerto 5080 y el panel en el 3000, así que puede convivir con Coolify, que conserva el 80 y el 443.
+
+El compose **no** publica el 80 ni el 443. Para recibir tráfico público pon delante un Cloudflare Tunnel u otro proxy que apunte al 5080. Lo ves en [topologías de despliegue](deployment-topologies.md).
+
+**Fija el host del panel** antes de servir aplicaciones, con `Panel__Hosts__0` (el mismo documento explica dónde). Sin él, Aethra responde a `/api`, `/auth` y `/webhooks` en *todos* los dominios, también en los de tus aplicaciones.
+
+### 0.2 Prepara la terminal
+
+Ejecuta los comandos en la VM de la central, en una sola sesión de `bash`. Necesitas `curl` y `jq`. Cada paso guarda los identificadores que usa el siguiente. `umask 077` evita que otros usuarios de la máquina lean el archivo de sesión.
+
+```bash
+umask 077
+AETHRA='http://localhost:5080'
+AETHRA_EMAIL='admin@aethra.local'
+```
+
+Escribe las credenciales sin que queden en el historial:
+
+```bash
+read -rsp 'Contraseña de Aethra: ' AETHRA_PASSWORD
+read -rsp 'Token de Cloudflare: ' CF_API_TOKEN
+```
+
+El token de Cloudflare necesita `Zone:Read` y `DNS:Edit`, solo en tu zona.
+
+### 0.3 Inicia sesión
+
+```bash
+curl -fsS -c aethra-cookies.txt -X POST "$AETHRA/auth/login" \
+  -H 'Content-Type: application/json' \
+  -d '{"email": "'"$AETHRA_EMAIL"'", "password": "'"$AETHRA_PASSWORD"'"}'
+```
+
+Los demás comandos usan esa sesión con `-b aethra-cookies.txt`. El archivo da los mismos permisos que tu usuario: **bórralo al terminar**.
+
+- **Usa la sesión, no una API key.** Hoy la API REST responde 401 a las API keys; solo sirven para `/mcp`.
+- Si tu usuario tiene 2FA, la respuesta trae `requires_totp` y un `totp_token`. Envía `totp_token` y el código, en `code`, a `/auth/login/totp` con el mismo `-c aethra-cookies.txt`.
+
+### 0.4 Registra la VM
+
+```bash
+VM_ID=$(curl -fsS -X POST "$AETHRA/api/vms" \
+  -b aethra-cookies.txt -H 'Content-Type: application/json' \
+  -d '{"name": "VM principal", "slug": "vm-principal"}' | jq -r .vmId)
+```
+
+Falta instalar el satélite: abre la VM en `/vms`, copia el comando de instalación y ejecútalo en ella. No sigas hasta verla conectada. Todo lo que se despliega pasa por el satélite, **también en la VM de la central**.
+
+> **Empieza por la VM de la central.** El proxy de Aethra llega a las aplicaciones por el nombre del contenedor, y eso solo funciona en la misma red de Docker. Para servir desde otra VM hace falta un Cloudflare Tunnel propio de esa VM; se configura en `/cloudflare/tunnel`.
+
+### 0.5 Crea el entorno
+
+El catálogo empieza vacío y una Instance no puede usar un entorno que no esté en él:
+
+```bash
+curl -fsS -X POST "$AETHRA/api/settings/environments" \
+  -b aethra-cookies.txt -H 'Content-Type: application/json' \
+  -d '{"slug": "production", "displayName": "Producción"}'
+```
+
+Repítelo con `staging` si lo tenías en Coolify.
+
+### 0.6 Configura el dominio base
+
+Con un dominio base activo, cada Instance nueva recibe un hostname automático: `{template}-{client}-{entorno}.{dominio base}`. Sirve para probar la aplicación sin tocar el dominio real. Configúralo **antes** de crear instancias, porque el hostname se asigna al crearlas.
+
+```bash
+BASE_DOMAIN_ID=$(curl -fsS -X POST "$AETHRA/api/settings/domains" \
+  -b aethra-cookies.txt -H 'Content-Type: application/json' \
+  -d '{"hostname": "apps.miproyecto.com"}' | jq -r .id)
+
+curl -fsS -X POST "$AETHRA/api/settings/domains/$BASE_DOMAIN_ID/activate" \
+  -b aethra-cookies.txt
+```
+
+Crea ahora el registro DNS `*.apps.miproyecto.com` hacia tu Aethra. Cuando resuelva, confírmalo. Aethra no lo comprueba por ti, y sin esta marca rechaza los dominios propios:
+
+```bash
+curl -fsS -X POST "$AETHRA/api/settings/domains/$BASE_DOMAIN_ID/wildcard-configured" \
+  -b aethra-cookies.txt
+```
+
+### 0.7 Conecta la zona de Cloudflare
+
+El `zoneId` está en la página de la zona, en el panel de Cloudflare.
+
+```bash
+CF_ZONE_ID='0123456789abcdef0123456789abcdef'
+
+ZONE_ID=$(curl -fsS -X POST "$AETHRA/api/cloudflare/zones" \
+  -b aethra-cookies.txt -H 'Content-Type: application/json' \
+  -d '{"zoneId": "'"$CF_ZONE_ID"'", "apiToken": "'"$CF_API_TOKEN"'"}' | jq -r .id)
+
+curl -fsS -X POST "$AETHRA/api/cloudflare/zones/$ZONE_ID/sync" \
+  -b aethra-cookies.txt
+```
+
+Registrar la zona no trae sus registros; los trae `sync`. Ninguno de los dos cambia nada en Cloudflare.
+
+## 1. Por cada proyecto
+
+### 1.1 Haz inventario en Coolify
+
+| Dato en Coolify | Dónde va en Aethra |
+|---|---|
+| Repositorio y rama | Template: `gitRepoUrl`, `branch` |
+| Base directory y watch paths | Template: `baseDirectory`, `watchPaths` |
+| Dockerfile y puerto expuesto | Servicio del Template: `dockerfilePath`, `port` |
+| Volúmenes | Servicio del Template: `volumes` |
+| Variables de build y de runtime | `/api/env-vars`, con `isBuildTime` e `isRuntime` |
+| Variables secretas | `/api/secrets` |
+| Dominios | Dominio propio de la Instance |
+| Bases de datos | `ManagedService` + binding |
+
+**¿Construyes con Nixpacks?** El despliegue de esta guía construye con un Dockerfile. Añade uno al repositorio antes de migrar.
+
+### 1.2 Crea el proyecto y el cliente
+
+```bash
+PROJECT_ID=$(curl -fsS -X POST "$AETHRA/api/projects" \
+  -b aethra-cookies.txt -H 'Content-Type: application/json' \
+  -d '{"slug": "mi-proyecto", "name": "Mi proyecto"}' | jq -r .id)
+
+CLIENT_ID=$(curl -fsS -X POST "$AETHRA/api/projects/$PROJECT_ID/clients" \
+  -b aethra-cookies.txt -H 'Content-Type: application/json' \
+  -d '{"slug": "propio", "displayName": "Uso propio"}' | jq -r .id)
+```
+
+### 1.3 Crea el Template
+
+Un Template por repositorio. La respuesta incluye el `webhookSecret`, que no se vuelve a mostrar; se usa en el paso 1.11.
+
+```bash
+TEMPLATE_JSON=$(curl -fsS -X POST "$AETHRA/api/projects/$PROJECT_ID/templates" \
+  -b aethra-cookies.txt -H 'Content-Type: application/json' \
+  -d '{
+    "slug": "tienda",
+    "name": "Tienda",
+    "gitRepoUrl": "https://github.com/mi-org/tienda.git",
+    "branch": "main",
+    "buildType": "Dockerfile"
+  }')
+TEMPLATE_ID=$(jq -r .id <<< "$TEMPLATE_JSON")
+WEBHOOK_SECRET=$(jq -r .webhookSecret <<< "$TEMPLATE_JSON")
+```
+
+Si el repositorio es privado, guarda antes un token en `/settings/integrations/new` y añade su nombre como `accessTokenCredentialName`.
+
+### 1.4 Define los servicios
+
+Un Template tiene uno o más servicios y cada uno es un contenedor. Donde en Coolify tenías una Application por carpeta del monorepo, aquí pones un servicio por carpeta:
+
+```bash
+curl -fsS -X PUT "$AETHRA/api/templates/$TEMPLATE_ID/services" \
+  -b aethra-cookies.txt -H 'Content-Type: application/json' \
+  -d '{
+    "services": [
+      {
+        "name": "web", "image": "tienda-web", "port": 3000,
+        "buildMode": "git", "dockerfilePath": "web/Dockerfile", "pathPrefixes": ["/"]
+      },
+      {
+        "name": "api", "image": "tienda-api", "port": 8080,
+        "buildMode": "git", "dockerfilePath": "api/Dockerfile", "pathPrefixes": ["/api"],
+        "volumes": [{"name": "{instance}-uploads", "containerPath": "/app/uploads"}]
+      }
+    ]
+  }'
+```
+
+- `buildMode: "git"` construye desde el repositorio; `"registry"` usa `image` tal cual.
+- Sin `pathPrefixes` el servicio es interno: no recibe tráfico público.
+- `{instance}` se sustituye por el slug de la Instance, para que dos instancias no compartan volumen.
+- **Este `PUT` reemplaza la lista entera.** Envía siempre todos los servicios.
+
+### 1.5 Crea la Instance
+
+```bash
+INSTANCE_ID=$(curl -fsS -X POST "$AETHRA/api/templates/$TEMPLATE_ID/instances" \
+  -b aethra-cookies.txt -H 'Content-Type: application/json' \
+  -d '{
+    "clientId": "'"$CLIENT_ID"'",
+    "environment": "production",
+    "targetVmId": "'"$VM_ID"'",
+    "slugOverride": "tienda-propio-production",
+    "autoDeployOnNewBuild": true
+  }' | jq -r .id)
+```
+
+- **Usa un `slugOverride` único en la VM.** Los contenedores se llaman `{slug}-{servicio}`. El slug por defecto es `{client}-{entorno}` y se repite entre Templates; con el mismo slug, el despliegue de una Instance borra los contenedores de la otra.
+- **No envíes `ports`.** Los puertos ya están en los servicios. Si los pones, Aethra crea una ruta hacia un contenedor que este despliegue no usa y el despliegue falla.
+
+### 1.6 Carga variables y secretos
+
+```bash
+curl -fsS -X PUT "$AETHRA/api/env-vars?scopeType=instance&scopeId=$INSTANCE_ID" \
+  -b aethra-cookies.txt -H 'Content-Type: application/json' \
+  -d '{
+    "vars": [
+      {"key": "NODE_ENV", "value": "production"},
+      {"key": "PUBLIC_API_URL", "value": "https://tienda.miproyecto.com/api", "isBuildTime": true}
+    ]
+  }'
+
+curl -fsS -X PUT "$AETHRA/api/secrets?scopeType=instance&scopeId=$INSTANCE_ID" \
+  -b aethra-cookies.txt -H 'Content-Type: application/json' \
+  -d '{"secrets": [{"key": "SESSION_SECRET", "value": "cambia-este-valor"}]}'
+```
+
+Se pueden repetir: actualizan las claves que envías y dejan el resto. Los cambios llegan a los contenedores **en el siguiente despliegue**. Los secretos no se pasan al build.
+
+### 1.7 Migra la base de datos
+
+Sáltalo si el proyecto no usa ninguna. Crea el servicio en la **misma VM** que la aplicación:
+
+```bash
+SERVICE_ID=$(curl -fsS -X POST "$AETHRA/api/services" \
+  -b aethra-cookies.txt -H 'Content-Type: application/json' \
+  -d '{
+    "templateId": "postgres-16",
+    "slug": "postgres-main",
+    "name": "Postgres principal",
+    "targetVmId": "'"$VM_ID"'"
+  }' | jq -r .id)
+
+curl -fsS -X POST "$AETHRA/api/services/$SERVICE_ID/bindings" \
+  -b aethra-cookies.txt -H 'Content-Type: application/json' \
+  -d '{
+    "instanceId": "'"$INSTANCE_ID"'",
+    "resourceName": "tienda",
+    "permissions": "Owner"
+  }'
+```
+
+El binding crea la base `tienda` y el usuario `tienda_user`, e inyecta en la Instance `DATABASE_URL`, `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`, `POSTGRES_USER` y `POSTGRES_PASSWORD`.
+
+- **`DATABASE_URL` cambia de formato.** Coolify da `postgres://…`; para PostgreSQL, Aethra da `Host=…;Port=…;Database=…;`. Si tu aplicación espera una URL, constrúyela con las variables `POSTGRES_*`.
+- Pon siempre `resourceName`, con letras, números y `_`. Por defecto se usa el slug de la Instance, que lleva guiones y PostgreSQL lo rechaza.
+- Si ya definiste a mano alguna de esas variables, el binding la reemplaza.
+- Este despliegue no ejecuta el `migrationsHook` del binding. Lanza las migraciones al arrancar la aplicación.
+
+Copia los datos **con la aplicación de Coolify parada o en solo lectura**; lo que se escriba después de la copia se pierde. Averigua el nombre del contenedor de origen con `docker ps`. El de destino es el `containerName` de la respuesta de este comando:
+
+```bash
+curl -fsS "$AETHRA/api/services/$SERVICE_ID" -b aethra-cookies.txt
+```
+
+```bash
+docker exec CONTENEDOR_COOLIFY pg_dump -U postgres --no-owner --no-acl NOMBRE_BD > tienda.sql
+docker exec -i CONTENEDOR_AETHRA psql -v ON_ERROR_STOP=1 -U tienda_user -d tienda < tienda.sql
+```
+
+Restaurar como `tienda_user` deja las tablas a nombre de la aplicación. Para Redis (`redis-7`), RabbitMQ (`rabbitmq-3-mgmt`), MySQL, MariaDB o MongoDB el servicio y el binding son iguales; cambian las variables y la copia de datos.
+
+### 1.8 Primer despliegue
+
+El comando espera a que termine el build, así que puede tardar varios minutos:
+
+```bash
+curl -sS --max-time 1800 -X POST "$AETHRA/api/instances/$INSTANCE_ID/deploy-native" \
+  -b aethra-cookies.txt -H 'Content-Type: application/json' \
+  -d '{}'
+```
+
+La respuesta indica `healthy`, las rutas creadas y los avisos. Si falla, Aethra restaura la versión anterior cuando la hay. El motivo queda en el historial:
+
+```bash
+curl -fsS "$AETHRA/api/deployments/instances/$INSTANCE_ID" -b aethra-cookies.txt
+```
+
+El despliegue también crea un monitor para la raíz de cada dominio.
+
+### 1.9 Prueba sin tocar el dominio real
+
+Coolify sigue sirviendo a tus usuarios. Pide la aplicación al proxy de Aethra por su hostname automático:
+
+```bash
+curl -fsS -H 'Host: tienda-propio-production.apps.miproyecto.com' "$AETHRA/"
+```
+
+> **No uses `/health` para comprobar tu aplicación.** En `/health` y `/health/ready` responde la propia Aethra en cualquier dominio, así que verías verde con la aplicación caída. Comprueba otra ruta.
+
+### 1.10 Pasa el dominio
+
+Asigna el dominio a la Instance:
+
+```bash
+curl -fsS -X POST "$AETHRA/api/instances/$INSTANCE_ID/custom-domain" \
+  -b aethra-cookies.txt -H 'Content-Type: application/json' \
+  -d '{"customDomain": "tienda.miproyecto.com"}'
+```
+
+En unos segundos el dominio reemplaza al hostname automático como dirección de la aplicación. El registro DNS que ya tenías no se modifica, de modo que el tráfico sigue en Coolify. Comprueba que Aethra ya sabe servirlo:
+
+```bash
+curl -fsS -H 'Host: tienda.miproyecto.com' "$AETHRA/"
+```
+
+Cuando responda bien, busca el registro y apunta su contenido a Aethra. **Este es el paso que mueve el tráfico:**
+
+```bash
+RECORD_ID=$(curl -fsS "$AETHRA/api/cloudflare/zones/$ZONE_ID/records" \
+  -b aethra-cookies.txt \
+  | jq -r '.[] | select(.name == "tienda.miproyecto.com") | .id')
+
+curl -fsS -X PATCH "$AETHRA/api/cloudflare/records/$RECORD_ID" \
+  -b aethra-cookies.txt -H 'Content-Type: application/json' \
+  -d '{"content": "203.0.113.10"}'
+```
+
+Anota el contenido anterior: es lo que necesitas para volver atrás. `PATCH` no cambia el tipo del registro. Si pasas de una IP (`A`) a un túnel (`CNAME`), hazlo en el panel de Cloudflare.
+
+### 1.11 Cambia el webhook
+
+En GitHub, abre *Settings → Webhooks* del repositorio:
+
+1. Borra el webhook de Coolify, o cada push desplegará en los dos sitios.
+2. Crea otro con la URL `https://TU-AETHRA/webhooks/git`, tipo `application/json`, el valor de `$WEBHOOK_SECRET` y solo el evento *push*.
+
+Un push a la rama del Template despliega sus instancias. Si el Template tiene `watchPaths`, solo cuando el push toca esas rutas.
+
+### 1.12 Monitor y notas
+
+Añade un monitor si quieres vigilar algo más que la raíz:
+
+```bash
+curl -fsS -X POST "$AETHRA/api/monitors" \
+  -b aethra-cookies.txt -H 'Content-Type: application/json' \
+  -d '{
+    "slug": "tienda-status",
+    "name": "Tienda: estado",
+    "url": "https://tienda.miproyecto.com/status",
+    "expectedStatusCodes": [200],
+    "intervalSec": 60,
+    "instanceId": "'"$INSTANCE_ID"'"
+  }'
+```
+
+Las notas van con el proyecto, y las contraseñas sueltas, como dato fijado y cifrado:
+
+```bash
+curl -fsS -X POST "$AETHRA/api/notes" \
+  -b aethra-cookies.txt -H 'Content-Type: application/json' \
+  -d '{
+    "scopeType": "Project",
+    "scopeId": "'"$PROJECT_ID"'",
+    "title": "Migración desde Coolify",
+    "markdownBody": "Contenido anterior del DNS y fecha del cambio."
+  }'
+
+curl -fsS -X PUT "$AETHRA/api/pinned-facts" \
+  -b aethra-cookies.txt -H 'Content-Type: application/json' \
+  -d '{
+    "scopeType": "Project",
+    "scopeId": "'"$PROJECT_ID"'",
+    "key": "backoffice_password",
+    "value": "cambia-este-valor",
+    "isSecret": true
+  }'
+```
+
+## 2. Volver atrás
+
+1. Repite el `PATCH` del paso 1.10 con el contenido anterior del registro.
+2. Arranca de nuevo la aplicación en Coolify.
+3. Si la aplicación escribió datos nuevos en la base de Aethra, cópialos de vuelta. El cambio de DNS no los mueve.
+
+Por eso conviene **parar** la aplicación en Coolify, no borrarla, hasta llevar unos días estable.
+
+## 3. Apagar lo anterior
+
+Cuando no quede ningún proyecto en Coolify:
+
+1. Haz copia de seguridad de sus volúmenes y comprueba que se puede leer.
+2. Para Coolify, su proxy, Uptime Kuma y los agentes de Beszel. Espera unos días antes de borrar nada.
+3. Borra `aethra-cookies.txt` si aún existe.
+
+## 4. Lista por proyecto
+
 ```text
-# PASO NO VERIFICADO: la ruta que este comando usaba no existe (issue #15).
-# Se retira el curl en vez de dejarlo. Un comando que da 404 cuesta mas que
-# una linea que admite no saber, porque el lector no puede distinguir entre
-# "me equivoque yo" y "la documentacion miente".
-# Las rutas reales se listan desde /openapi/v1.json de una instancia viva.
+[ ] 1.1   Inventario hecho
+[ ] 1.2   Proyecto y cliente creados
+[ ] 1.3   Template creado y webhookSecret guardado
+[ ] 1.4   Servicios definidos
+[ ] 1.5   Instance creada, con slugOverride único
+[ ] 1.6   Variables y secretos cargados
+[ ] 1.7   Base de datos creada y datos copiados
+[ ] 1.8   Primer despliegue con healthy = true
+[ ] 1.9   Probada por el hostname automático
+[ ] 1.10  Dominio asignado y DNS cambiado (contenido anterior anotado)
+[ ] 1.11  Webhook de Coolify borrado y el de Aethra creado
+[ ] 1.12  Monitor y notas
 ```
-
-Si el repo tiene 2 Dockerfiles, repite el comando con `backend` y `frontend`, cada uno con su `base_directory` y `watch_paths`.
-
-### 1.4 Carga env vars
-
-Usa el endpoint batch (idempotente):
-
-```text
-# PASO NO VERIFICADO: la ruta que este comando usaba no existe (issue #15).
-# Se retira el curl en vez de dejarlo. Un comando que da 404 cuesta mas que
-# una linea que admite no saber, porque el lector no puede distinguir entre
-# "me equivoque yo" y "la documentacion miente".
-# Las rutas reales se listan desde /openapi/v1.json de una instancia viva.
-```
-
-O importa un `.env` desde la UI: `/applications/{app_id}` → "Editar env vars" → pegar el contenido `.env` → click "Importar".
-
-### 1.5 Adjunta dominio + ruta + monitor en un solo paso (MCP)
-
-Si tienes tu API key con scopes, esto es **un solo tool call** vía MCP:
-
-```bash
-curl -X POST http://<vm1-ip>/mcp \
-  -H "Authorization: Bearer aethra_..." \
-  -d '{
-    "method": "tools/call",
-    "params": {
-      "name": "aethra_attach_domain",
-      "arguments": {
-        "application_id": "app_01H...",
-        "hostname": "api.miproyecto.com",
-        "cloudflare_zone_id": "cfz_01H..."
-      }
-    }
-  }'
-```
-
-Esto orquesta:
-- `Cloudflare.CreateDnsRecord` (CNAME apuntando a la IP de la VM target, proxied).
-- `Proxy.Route` (hostname → containerName:port en YARP).
-- TLS automático (Certes solicita cert ACME en background).
-- Monitor opcional si pasas `create_monitor: true`.
-
-### 1.6 Servicios compartidos (Postgres/Redis/RabbitMQ)
-
-Si tu app en Coolify usaba un Postgres compartido:
-
-1. Crea el `ManagedService` desde plantilla (UI `/services/new`):
-   - Tipo: Postgres 16.
-   - Slug: `postgres-main`.
-   - Target VM: la misma donde lo tenías en Coolify (típicamente VM-1).
-
-2. Aethra arrancará el contenedor con admin password autogenerado y cifrado en DataProtection. Status pasa a `Ready`.
-
-3. **Migra los datos** del Postgres viejo al nuevo. Dos opciones:
-
-   **a) Si Postgres viejo está corriendo bajo Coolify:**
-   ```bash
-   # Desde la VM con Coolify, dump con admin de Coolify
-   docker exec coolify-postgres pg_dump -U postgres miapp_db > /tmp/miapp.sql
-
-   # Copia el sql a la VM con Aethra (si es la misma, omite el scp)
-   scp /tmp/miapp.sql user@vm1:/tmp/
-
-   # Restaura. Necesitas el admin password de Aethra postgres-main:
-   # UI: /services/postgres-main → "Mostrar credenciales admin" (requiere cookie auth).
-   docker exec -i aethra-postgres-main psql -U postgres < /tmp/miapp.sql
-   ```
-
-   **b) Si la BD en Coolify está vacía o nueva**: skip; Aethra creará la BD limpia al hacer el binding.
-
-4. Crea el `ServiceBinding` desde la app:
-   ```bash
-   curl -X POST http://<vm1-ip>/api/services/{service_id}/bindings \
-     -H "Authorization: Bearer aethra_..." \
-     -d '{
-       "application_id": "app_01H...",
-       "resource_name": "miapp_db",
-       "permissions": "owner",
-       "env_var_prefix": "",
-       "migrations_hook": {
-         "command": "dotnet App.dll --migrate",
-         "timeout_seconds": 120,
-         "fail_deploy_on_error": true,
-         "run_on": "each_deploy"
-       }
-     }'
-   ```
-
-   Aethra:
-   - `CREATE DATABASE miapp_db` (si no existe).
-   - `CREATE USER miapp_db_user WITH PASSWORD '<random>'`.
-   - `GRANT ALL ON DATABASE miapp_db TO miapp_db_user`.
-   - Inyecta automáticamente `DATABASE_URL`, `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` en la app con `source=binding:bnd_...`.
-
-5. **Borra a mano las env vars manuales** que tenías en Coolify para esa misma conexión (`DATABASE_URL`, etc.). La de Aethra las sobreescribe limpiamente porque tu manual tenía `source=null` — pero deja redundancia confusa.
-
-Repite §1.6 para Redis (`redis-7` template) y RabbitMQ si aplican.
-
-### 1.7 Migra notas y "facts" pegajosos
-
-Si tenías notas/comentarios fuera de Coolify (Notion, Google Doc, post-its), pásalos a `/projects/{id}/notes`:
-
-```bash
-curl -X POST http://<vm1-ip>/api/notes \
-  -H "Authorization: Bearer aethra_..." \
-  -d '{
-    "scope_type": "Project",
-    "scope_id": "prj_01H...",
-    "title": "Migración desde Coolify",
-    "markdown_body": "Migrado el 2026-XX-XX. **Coolify Project ID**: 42. **Notas**: ..."
-  }'
-```
-
-Las contraseñas/tokens pegajosos van como `PinnedFact` (cifrado):
-
-```bash
-curl -X PUT http://<vm1-ip>/api/pinned-facts \
-  -H "Authorization: Bearer aethra_..." \
-  -d '{
-    "scope_type": "Project",
-    "scope_id": "prj_01H...",
-    "key": "admin_backoffice_password",
-    "value": "<plain>",
-    "is_secret": true,
-    "description": "Para el panel /admin del backend"
-  }'
-```
-
-### 1.8 Crea el monitor uptime (reemplaza Uptime Kuma)
-
-```bash
-curl -X POST http://<vm1-ip>/api/monitors \
-  -H "Authorization: Bearer aethra_..." \
-  -d '{
-    "slug": "miapp-api",
-    "name": "MiApp API",
-    "url": "https://api.miproyecto.com/health",
-    "http_method": "GET",
-    "expected_status_codes": [200],
-    "interval_sec": 60,
-    "timeout_ms": 5000,
-    "application_id": "app_01H..."
-  }'
-```
-
-Verifica en `/monitors/{id}` que el primer check pasa en verde.
-
-### 1.9 Primer deploy con Aethra
-
-Desde la UI `/applications/{app_id}/deploys` → "Trigger deploy" (manual) o **haz un `git push` que toque tus `watch_paths`** y deja que el webhook lo dispare.
-
-- Coolify webhook viejo: bórralo del repo GitHub (o cambia su URL al endpoint Aethra `/webhooks/git`).
-- Aethra acepta `Authorization` con el `webhook_secret` que copiaste en §1.3.
-
-Sigue los logs en vivo en `/deploys/{job_id}`. State machine: `Queued → Cloning → Building → Healthcheck → Swapping → Completed`.
-
-### 1.10 Switch DNS final + apaga el viejo
-
-Cuando el monitor esté en verde y el contenedor en `/applications/{id}` muestre el `git_sha` correcto:
-
-1. **Si Cloudflare DNS ya apunta a la VM de Aethra**: nada que hacer, ya está sirviendo.
-2. **Si todavía apunta al Coolify**: edita el record en `/cloudflare/{zone}/records/{record}` cambiando el `content` a la nueva IP. Aethra hace el PATCH al API de Cloudflare, propagación normalmente en <1min con proxied=true.
-3. **Para containers**: detén el viejo en Coolify (botón Stop) — Aethra ya está sirviendo el tráfico vía YARP.
-
-Confirma 24h con `/monitors/{id}` en verde + métricas `/vms/{id}` sin spikes raros.
-
-### 1.11 Apaga las herramientas viejas (cuando todos los proyectos estén migrados)
-
-En orden, **proyecto por proyecto migrado, no todo de golpe**:
-
-1. **Coolify**: detén el contenedor del proyecto en Coolify dashboard. No lo borres aún (rollback).
-2. **Traefik**: ya no recibe tráfico de ese hostname. Si era la única fuente, apágalo después de migrar todos.
-3. **Uptime Kuma**: borra el monitor de ese proyecto.
-4. **Beszel agents**: cuando todos los satélites Aethra estén operativos y verificados, apaga el agente Beszel en cada VM.
-
-Cuando los 4 servicios viejos no tengan inquilinos:
-
-```bash
-# En la VM-1 con todas las herramientas viejas
-docker stop coolify traefik uptime-kuma beszel
-docker rm coolify traefik uptime-kuma beszel
-# Backup de volúmenes ANTES de borrarlos:
-tar czf /backups/old-stack-$(date +%Y%m%d).tar.gz /var/lib/coolify /var/lib/traefik /var/lib/uptime-kuma
-docker volume rm coolify_data traefik_acme ... # solo después del backup
-```
-
----
-
-## 2. Rollback de un proyecto
-
-Si algo falla DESPUÉS de cambiar DNS:
-
-1. En Cloudflare → cambia el record de vuelta a la IP del Coolify viejo. Propaga en <1min.
-2. En Coolify → arranca de nuevo el contenedor del proyecto (sigue ahí, no borraste nada).
-3. En Aethra → no necesitas tocar nada; los containers quedan apagados.
-4. Diagnostica con calma. Re-intenta cuando esté arreglado.
-
-Por eso §1.11 dice "no borres Coolify hasta migrar TODO".
-
----
-
-## 3. Migración del usuario (no del código)
-
-Cosas que solo tú haces, una vez:
-
-- **Mover claves SSH** que tenías guardadas en Coolify a un secrets manager o pegarlas como `PinnedFact` cifrado en el proyecto correspondiente.
-- **Importar la lista de IPs de oncall/Discord/email** a la futura tabla `Notifications` (F6.5 — aún no existe, anota en la nota del proyecto).
-- **Documentar cualquier cron/job manual** que tenías en Coolify "Scheduled tasks" — F8.5 podría modelar `CronJob` como otro tipo de Application.
-
----
-
-## 4. Checklist por proyecto (copia-pega)
-
-```
-[ ] §1.1 Inventario completo de datos en Coolify
-[ ] §1.2 Project creado en Aethra
-[ ] §1.3 Application(s) creada(s) — una por Dockerfile/monorepo subdir
-[ ] §1.4 Env vars cargadas (build-time + runtime + secrets)
-[ ] §1.5 Dominio adjuntado (DNS + Route + TLS)
-[ ] §1.6 Service bindings (Postgres/Redis/Rabbit) + data migrada
-[ ] §1.7 Notas y pinned facts pasados
-[ ] §1.8 Monitor uptime creado y verde
-[ ] §1.9 Primer deploy con Aethra exitoso
-[ ] §1.10 DNS switcheado + Coolify detenido
-[ ] §1.11 (cuando aplique) Stack viejo apagado del todo
-```
-
----
-
-## 5. Referencias
-
-- Endpoints REST: `/openapi/v1.json` (Swagger nativo .NET 10).
-- MCP tools: `POST /mcp` con `Authorization: Bearer aethra_...`. Las tools `aethra_*` están documentadas vía MCP Inspector o llamando `tools/list`.
-- Logs operativos: `journalctl -u aethra-api -f` en VM-1.
-- Métricas de la propia instancia Aethra: `/vms/{vm1-id}` (los satélites Aethra reportan al hub central que también puede ver su propia VM si registras VM-1 como satélite local).
+
+## 5. Referencias
+
+- **REST:** `/openapi/v1.json` de tu instancia, con sesión de administrador.
+- **MCP:** las mismas operaciones están disponibles como tools en `/mcp`; `tools/list` las enumera.
