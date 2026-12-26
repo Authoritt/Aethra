@@ -154,9 +154,22 @@ public sealed class Vm : AggregateRoot<VmId>
         Raise(new SatelliteDisconnectedDomainEvent(Id, Satellite.Id, reason));
     }
 
-    public void RecordHeartbeat(DateTimeOffset now)
+    /// <summary>
+    /// Registra actividad. Si la VM estaba dada por perdida, el latido la recupera: la conexión nunca se
+    /// cerró, así que no habrá otro handshake que lo haga. Una VM Pending sigue necesitando el suyo.
+    /// </summary>
+    /// <returns><c>true</c> si el latido la devolvió a <see cref="VmStatus.Connected"/>.</returns>
+    public bool RecordHeartbeat(DateTimeOffset now)
     {
         LastSeenAt = now;
+        if (Status != VmStatus.Disconnected)
+        {
+            return false;
+        }
+        Status = VmStatus.Connected;
+        LastConnectedAt = now;
+        UpdatedAt = now;
+        return true;
     }
 
     public void UpdateMetadata(string? name, string? publicIp, string? privateIp, string? description,

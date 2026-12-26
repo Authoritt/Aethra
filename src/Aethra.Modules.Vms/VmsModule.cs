@@ -1,4 +1,5 @@
 using Aethra.Modules.Vms.Infrastructure;
+using Aethra.Modules.Vms.Infrastructure.Connectivity;
 using Aethra.Modules.Vms.Infrastructure.Lookups;
 using Aethra.Modules.Vms.Infrastructure.Provisioning;
 using Aethra.Modules.Vms.Infrastructure.Security;
@@ -35,6 +36,10 @@ public static class VmsModule
         services.AddSingleton<IInstallationJobQueue, InMemoryInstallationJobQueue>();
         services.AddScoped<ISshProvisioner, RenciSshProvisioner>();
         services.AddHostedService<InstallationDispatcher>();
+
+        // #19 — VMs que dejan de latir sin que SignalR observe la desconexión.
+        services.Configure<SatelliteHeartbeatOptions>(configuration.GetSection("Vms"));
+        services.AddHostedService<SatelliteHeartbeatWatchdog>();
 
         // F12.3 — Read-model cross-module para el pool de previews.
         services.AddScoped<IPreviewVmPool, EfPreviewVmPool>();
