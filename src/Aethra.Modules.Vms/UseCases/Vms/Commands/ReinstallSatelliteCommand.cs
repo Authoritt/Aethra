@@ -1,12 +1,12 @@
 using Aethra.Modules.Vms.Domain;
 using Aethra.Modules.Vms.Infrastructure;
 using Aethra.Modules.Vms.Infrastructure.Provisioning;
-using Aethra.Modules.Vms.Infrastructure.Security;
 using Aethra.Shared.Infrastructure.Cqrs;
 using Aethra.Shared.Kernel.Errors;
 using Aethra.Shared.Kernel.Ids;
 using Aethra.Shared.Kernel.Results;
 using Aethra.Shared.Kernel.Time;
+using FluentValidation;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 
@@ -22,11 +22,19 @@ public sealed record ReinstallSatelliteCommand(
     bool InstallContainerRuntime = false,
     string ContainerRuntime = "docker") : ICommand<AutoInstallSatelliteResult>;
 
+public sealed class ReinstallSatelliteValidator : AbstractValidator<ReinstallSatelliteCommand>
+{
+    public ReinstallSatelliteValidator()
+    {
+        RuleFor(c => c.ContainerRuntime)
+            .Must(r => r is "docker" or "podman")
+            .WithMessage("ContainerRuntime debe ser 'docker' o 'podman'.");
+    }
+}
+
 internal sealed class ReinstallSatelliteHandler(
     VmsDbContext db,
     IClock clock,
-    ISshCredentialsCodec codec,
-    IInstallationJobQueue queue,
     IConfiguration configuration) : ICommandHandler<ReinstallSatelliteCommand, AutoInstallSatelliteResult>
 {
     public async Task<Result<AutoInstallSatelliteResult>> Handle(ReinstallSatelliteCommand request,
@@ -53,19 +61,13 @@ internal sealed class ReinstallSatelliteHandler(
                 "No hay una huella de host SSH de confianza registrada para esta VM. Ejecute auto-install indicando expectedHostKeyFingerprint para fijarla.");
         }
 
-        var creds = codec.Decode(vm.SshCredentialsCipher);
-        var token = vm.RotateToken(clock.UtcNow);
-        var centralUrl = ResolveCentralUrl(configuration);
-        var options = new InstallOptions(
-            CentralUrl: centralUrl,
-            TokenPlaintext: token,
-            ContainerRuntime: request.ContainerRuntime,
-            InstallContainerRuntime: request.InstallContainerRuntime,
-            ExpectedHostKeyFingerprint: vm.SshHostKeyFingerprint);
-
-        vm.BeginInstall(clock.UtcNow);
-        await db.SaveChangesAsync(cancellationToken);
-        await queue.EnqueueAsync(new InstallationJob(request.VmId, options, creds), cancellationToken);
+        var job = InstallationJob.Create(vm.Id, ResolveCentralUrl(configuration), request.ContainerRuntime,
+            request.InstallContainerRuntime, vm.SshHostKeyFingerprint, clock.UtcNow);
+        var scheduled = await InstallationScheduler.ScheduleAsync(db, vm, job, clock.UtcNow, cancellationToken);
+        if (scheduled.IsFailure)
+        {
+            return scheduled.Error;
+        }
 
         return new AutoInstallSatelliteResult(
             VmId: request.VmId,

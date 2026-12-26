@@ -23,6 +23,75 @@ namespace Aethra.Modules.Vms.Infrastructure.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("Aethra.Modules.Vms.Domain.InstallationJob", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<int>("Attempts")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer")
+                        .HasColumnName("attempts");
+
+                    b.Property<string>("CentralUrl")
+                        .IsRequired()
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)")
+                        .HasColumnName("central_url");
+
+                    b.Property<DateTimeOffset?>("CompletedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("completed_at");
+
+                    b.Property<string>("ContainerRuntime")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("container_runtime");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("ExpectedHostKeyFingerprint")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("expected_host_key_fingerprint");
+
+                    b.Property<bool>("InstallContainerRuntime")
+                        .HasColumnType("boolean")
+                        .HasColumnName("install_container_runtime");
+
+                    b.Property<DateTimeOffset?>("LeaseExpiresAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("lease_expires_at");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("status");
+
+                    b.Property<string>("VmId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("vm_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("VmId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_installation_jobs_vm_active")
+                        .HasFilter("status IN ('Pending', 'Running')");
+
+                    b.HasIndex("Status", "CreatedAt")
+                        .HasDatabaseName("ix_installation_jobs_status_created");
+
+                    b.ToTable("installation_jobs", "vms");
+                });
+
             modelBuilder.Entity("Aethra.Modules.Vms.Domain.Vm", b =>
                 {
                     b.Property<string>("Id")
@@ -215,6 +284,15 @@ namespace Aethra.Modules.Vms.Infrastructure.Migrations
                         .HasDatabaseName("ix_outbox_pending");
 
                     b.ToTable("outbox_messages", "vms");
+                });
+
+            modelBuilder.Entity("Aethra.Modules.Vms.Domain.InstallationJob", b =>
+                {
+                    b.HasOne("Aethra.Modules.Vms.Domain.Vm", null)
+                        .WithMany()
+                        .HasForeignKey("VmId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Aethra.Modules.Vms.Domain.Vm", b =>

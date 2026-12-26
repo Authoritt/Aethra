@@ -32,7 +32,8 @@ public sealed record SshCredentialsInput(
 /// <list type="bullet">
 /// <item>Verifica que la huella SHA256 esperada del host coincida con la registrada o sea provista explícitamente.</item>
 /// <item>Si <see cref="Credentials"/> no es null, cifra y persiste para futuros reinstalls.</item>
-/// <item>Marca <c>InstallStatus = Installing</c> y encola el job en <see cref="IInstallationJobQueue"/>.</item>
+/// <item>Marca <c>InstallStatus = Installing</c> y guarda el <see cref="InstallationJob"/> en la misma escritura.
+/// Si ya hay una instalación viva para la VM, devuelve <c>vm.install_in_progress</c>.</item>
 /// <item>Si <see cref="DryRun"/> es true, no encola — solo devuelve el plan.</item>
 /// </list>
 /// </summary>
@@ -89,7 +90,6 @@ internal sealed class AutoInstallSatelliteHandler(
     VmsDbContext db,
     IClock clock,
     ISshCredentialsCodec codec,
-    IInstallationJobQueue queue,
     IConfiguration configuration) : ICommandHandler<AutoInstallSatelliteCommand, AutoInstallSatelliteResult>
 {
     public async Task<Result<AutoInstallSatelliteResult>> Handle(AutoInstallSatelliteCommand request,
@@ -165,17 +165,16 @@ internal sealed class AutoInstallSatelliteHandler(
                 "Sin credenciales guardadas. Provea credenciales SSH en el body.");
         }
 
-        var token = vm.RotateToken(clock.UtcNow);
         var centralUrl = ResolveCentralUrl(configuration);
-        var options = new InstallOptions(
-            CentralUrl: centralUrl,
-            TokenPlaintext: token,
-            ContainerRuntime: request.ContainerRuntime,
-            InstallContainerRuntime: request.InstallContainerRuntime,
-            ExpectedHostKeyFingerprint: effectiveFingerprint);
 
         if (request.DryRun)
         {
+            var options = new InstallOptions(
+                CentralUrl: centralUrl,
+                TokenPlaintext: vm.RotateToken(clock.UtcNow),
+                ContainerRuntime: request.ContainerRuntime,
+                InstallContainerRuntime: request.InstallContainerRuntime,
+                ExpectedHostKeyFingerprint: effectiveFingerprint);
             // En dry_run revertimos la rotación: no queremos invalidar el token actual.
             db.Entry(vm).State = EntityState.Unchanged;
             var script = ScriptBuilder.Build(options);
@@ -194,10 +193,13 @@ internal sealed class AutoInstallSatelliteHandler(
         {
             vm.SetSshCredentials(codec.Encode(creds), clock.UtcNow);
         }
-        vm.BeginInstall(clock.UtcNow);
-        await db.SaveChangesAsync(cancellationToken);
-
-        await queue.EnqueueAsync(new InstallationJob(request.VmId, options, creds), cancellationToken);
+        var job = InstallationJob.Create(vm.Id, centralUrl, request.ContainerRuntime,
+            request.InstallContainerRuntime, effectiveFingerprint, clock.UtcNow);
+        var scheduled = await InstallationScheduler.ScheduleAsync(db, vm, job, clock.UtcNow, cancellationToken);
+        if (scheduled.IsFailure)
+        {
+            return scheduled.Error;
+        }
 
         return new AutoInstallSatelliteResult(
             VmId: request.VmId,
