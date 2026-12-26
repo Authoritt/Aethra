@@ -242,7 +242,7 @@ internal static class ScriptBuilder
         return string.Join('\n',
             $"1. Conectar SSH a {creds.User}@{creds.Host}:{creds.Port} (auth={creds.AuthMethod}, host_key={SshHostKeyHelper.CanonicalDisplay(opts.ExpectedHostKeyFingerprint)})",
             "2. Detectar arquitectura (uname -m)",
-            $"3. Detectar / instalar {opts.ContainerRuntime}" + (opts.InstallContainerRuntime ? " (con install)" : " (sin install)"),
+            $"3. Detectar / instalar {opts.ContainerRuntime}" + (opts.InstallContainerRuntime ? " (lo instala si falta)" : " (debe existir: si falta, la instalación falla)"),
             $"4. Descargar binario desde {opts.CentralUrl}/api/satellite/binary",
             "5. Extraer en /opt/aethra-satellite",
             "6. Escribir /etc/systemd/system/aethra-satellite.service",

@@ -15,8 +15,8 @@ namespace Aethra.Modules.Vms.Infrastructure.Provisioning;
 /// <list type="number">
 /// <item>Conectar via SSH con timeout corto (30s) y verificación estricta de la clave de host.</item>
 /// <item>Detectar arquitectura (<c>uname -m</c> → linux-x64 / linux-arm64).</item>
-/// <item>Detectar Docker/Podman; si falta y <c>InstallContainerRuntime</c>, instalarlo
-/// (apt-get o dnf según distro).</item>
+/// <item>Exigir Docker/Podman utilizable; si falta y <c>InstallContainerRuntime</c>, instalarlo
+/// (apt-get o dnf según distro) y volver a comprobarlo. Si no, abortar antes de instalar nada.</item>
 /// <item><c>curl</c> al endpoint <c>/api/satellite/binary?arch=...</c> del central.</item>
 /// <item>Extraer en <c>/opt/aethra-satellite</c>, escribir un systemd unit, arrancar.</item>
 /// <item>Polling hasta 60s al <see cref="ISatelliteConnectionRegistry"/> para verificar
@@ -169,13 +169,24 @@ public sealed class RenciSshProvisioner(
             }
             progress.Report($"Arquitectura detectada: {arch} → {binArch}");
 
-            // 2. Detectar / instalar runtime
+            // 2. Preflight del runtime. Va ANTES de tocar nada en la VM: sin Docker/Podman utilizable
+            // el satélite haría handshake igual y la instalación saldría en verde sobre un host que
+            // no puede ejecutar ningún contenedor (GH-69).
             var runtime = string.IsNullOrWhiteSpace(options.ContainerRuntime) ? "docker" : options.ContainerRuntime;
-            var runtimeCheck = await ExecuteAsync(client, $"command -v {runtime} >/dev/null 2>&1 && echo OK || echo MISSING",
-                cancellationToken);
-            var runtimePresent = runtimeCheck.StdOut.Contains("OK", StringComparison.Ordinal);
-            if (!runtimePresent && options.InstallContainerRuntime)
+            if (runtime is not ("docker" or "podman"))
             {
+                return Fail("runtime_unsupported",
+                    $"Runtime de contenedores no soportado: '{runtime}'. Use 'docker' o 'podman'.", progress);
+            }
+            if (!await IsRuntimePresentAsync(client, runtime, cancellationToken))
+            {
+                if (!options.InstallContainerRuntime)
+                {
+                    return Fail("runtime_missing",
+                        $"{runtime} no está instalado en la VM y no se pidió instalarlo. Instálelo en la VM o reintente con installContainerRuntime=true.",
+                        progress);
+                }
+
                 progress.Report($"{runtime} no encontrado. Intentando instalar…");
                 var pkgCmd = BuildInstallRuntimeCommand(runtime);
                 var (instOk, instLog) = await RunAsync(client, pkgCmd, progress, cancellationToken);
@@ -184,12 +195,25 @@ public sealed class RenciSshProvisioner(
                     return Fail("runtime_install_failed",
                         $"No se pudo instalar {runtime}: {instLog}", progress);
                 }
+                // El gestor de paquetes puede salir con 0 sin dejar el ejecutable (paquete de otro nombre).
+                if (!await IsRuntimePresentAsync(client, runtime, cancellationToken))
+                {
+                    return Fail("runtime_install_failed",
+                        $"La instalación de {runtime} terminó sin error, pero el ejecutable sigue sin aparecer en la VM.",
+                        progress);
+                }
                 progress.Report($"{runtime} instalado.");
             }
-            else if (!runtimePresent)
+
+            var (usable, usableLog) = await RunAsync(client, BuildRuntimeUsabilityCommand(runtime), progress,
+                cancellationToken);
+            if (!usable)
             {
-                progress.Report($"Aviso: {runtime} no está instalado y --install-runtime no fue solicitado.");
+                return Fail("runtime_unusable",
+                    $"{runtime} está instalado pero no responde: {usableLog.Trim()}. Verifique en la VM que el servicio esté arrancado (sudo {runtime} info).",
+                    progress);
             }
+            progress.Report($"{runtime} operativo, versión {usableLog.Trim()}.");
 
             // 3. Descargar binario
             var downloadUrl = $"{options.CentralUrl.TrimEnd('/')}/api/satellite/binary?arch={binArch}";
@@ -381,6 +405,25 @@ public sealed class RenciSshProvisioner(
         }
         return false;
     }
+
+    private static async Task<bool> IsRuntimePresentAsync(ISshClient client, string runtime,
+        CancellationToken cancellationToken)
+    {
+        var check = await ExecuteAsync(client,
+            $"command -v {runtime} >/dev/null 2>&1 && echo OK || echo MISSING", cancellationToken);
+        return check.StdOut.Contains("OK", StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Comprueba que el runtime RESPONDE, no solo que el ejecutable existe. Corre como root porque así
+    /// corre el satélite. <c>docker version</c> pidiendo el dato del servidor falla si el daemon no
+    /// contesta; podman no tiene daemon y es <c>info</c> quien ejercita su almacenamiento. El
+    /// <c>timeout</c> evita que un daemon colgado consuma el plazo entero de la instalación.
+    /// </summary>
+    private static string BuildRuntimeUsabilityCommand(string runtime)
+        => runtime == "podman"
+            ? "sudo -n timeout 30 podman info --format '{{.Version.Version}}'"
+            : "sudo -n timeout 30 docker version --format '{{.Server.Version}}'";
 
     private static string BuildInstallRuntimeCommand(string runtime)
     {
