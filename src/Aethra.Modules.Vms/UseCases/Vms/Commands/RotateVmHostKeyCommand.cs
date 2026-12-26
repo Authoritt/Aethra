@@ -11,13 +11,18 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Aethra.Modules.Vms.UseCases.Vms.Commands;
 
-public sealed record RotateVmHostKeyCommand(string VmId, string NewFingerprint) : ICommand<VmDto>;
+/// <summary>
+/// Cambia la huella SSH de confianza de una VM y registra quién lo hizo (GH-137) en la misma escritura.
+/// </summary>
+public sealed record RotateVmHostKeyCommand(string VmId, string NewFingerprint, HostKeyRotationOrigin Origin)
+    : ICommand<VmDto>;
 
 public sealed class RotateVmHostKeyValidator : AbstractValidator<RotateVmHostKeyCommand>
 {
     public RotateVmHostKeyValidator()
     {
         RuleFor(x => x.VmId).NotEmpty();
+        RuleFor(x => x.Origin).NotNull();
         RuleFor(x => x.NewFingerprint)
             .NotEmpty()
             .Must(SshHostKeyHelper.IsValidFingerprint)
@@ -41,7 +46,10 @@ internal sealed class RotateVmHostKeyHandler(VmsDbContext db, IClock clock)
             return Error.NotFound("vm.not_found", $"No existe la VM '{request.VmId}'.");
         }
 
-        vm.RotateSshHostKeyFingerprint(request.NewFingerprint, clock.UtcNow);
+        if (vm.RotateSshHostKeyFingerprint(request.NewFingerprint, request.Origin, clock.UtcNow) is { } rotation)
+        {
+            db.SshHostKeyRotations.Add(rotation);
+        }
         await db.SaveChangesAsync(cancellationToken);
 
         return VmMapper.ToDto(vm);

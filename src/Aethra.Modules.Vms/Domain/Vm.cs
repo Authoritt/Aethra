@@ -195,16 +195,26 @@ public sealed class Vm : AggregateRoot<VmId>
         }
     }
 
-    /// <summary>Rotación explícita de la huella de host SSH por el operador.</summary>
-    public void RotateSshHostKeyFingerprint(string newFingerprint, DateTimeOffset now)
+    /// <summary>
+    /// Rotación explícita de la huella de host SSH por el operador. Devuelve el registro de auditoría, que
+    /// el llamador debe guardar en la misma escritura; null si la huella ya era esa y no cambia nada.
+    /// </summary>
+    public SshHostKeyRotation? RotateSshHostKeyFingerprint(string newFingerprint, HostKeyRotationOrigin origin,
+        DateTimeOffset now)
     {
+        ArgumentNullException.ThrowIfNull(origin);
         ArgumentException.ThrowIfNullOrWhiteSpace(newFingerprint);
         var canonical = SshHostKeyHelper.Normalize(newFingerprint)
             ?? throw new ArgumentException("Huella SSH inválida.", nameof(newFingerprint));
-        var old = SshHostKeyFingerprint ?? "(ninguna)";
+        var previous = SshHostKeyFingerprint;
+        if (string.Equals(previous, canonical, StringComparison.Ordinal))
+        {
+            return null;
+        }
         SshHostKeyFingerprint = canonical;
         UpdatedAt = now;
-        AppendInstallLog($"[{now:HH:mm:ss}] host_key_rotated old={old} new={canonical}");
+        AppendInstallLog($"[{now:HH:mm:ss}] host_key_rotated old={previous ?? "(ninguna)"} new={canonical}");
+        return SshHostKeyRotation.Create(Id, previous, canonical, origin, now);
     }
 
     /// <summary>Cambia el <see cref="InstallStatus"/> y deja constancia en el log.</summary>

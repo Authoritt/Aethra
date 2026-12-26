@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using Aethra.Modules.Mcp.Security;
+using Aethra.Modules.Vms.Domain;
 using Aethra.Modules.Vms.UseCases.Vms.Commands;
 using Aethra.Modules.Vms.UseCases.Vms.Queries;
 using MediatR;
@@ -102,8 +103,7 @@ public sealed class VmInstallTools(IMediator mediator, IMcpCallerContext caller)
                 InstallContainerRuntime: ssh.InstallContainerRuntime ?? false,
                 ContainerRuntime: string.IsNullOrWhiteSpace(ssh.ContainerRuntime) ? "docker" : ssh.ContainerRuntime!,
                 DryRun: false,
-                ExpectedHostKeyFingerprint: ssh.ExpectedHostKeyFingerprint,
-                RotateHostKey: false);
+                ExpectedHostKeyFingerprint: ssh.ExpectedHostKeyFingerprint);
             var install = await mediator.Send(installCmd, ct).ConfigureAwait(false);
             if (!install.IsSuccess)
             {
@@ -178,8 +178,7 @@ public sealed class VmInstallTools(IMediator mediator, IMcpCallerContext caller)
             InstallContainerRuntime: ssh.InstallContainerRuntime ?? false,
             ContainerRuntime: string.IsNullOrWhiteSpace(ssh.ContainerRuntime) ? "docker" : ssh.ContainerRuntime!,
             DryRun: dryRun,
-            ExpectedHostKeyFingerprint: ssh.ExpectedHostKeyFingerprint,
-            RotateHostKey: false);
+            ExpectedHostKeyFingerprint: ssh.ExpectedHostKeyFingerprint);
 
         var result = await mediator.Send(cmd, ct).ConfigureAwait(false);
         if (!result.IsSuccess)
@@ -247,17 +246,18 @@ public sealed class VmInstallTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_rotate_vm_host_key", Destructive = true, Idempotent = true, OpenWorld = false)]
-    [Description("Rota explícitamente la huella SHA256 confiable de host SSH asociada a una VM.")]
+    [Description("Rota explícitamente la huella SHA256 confiable de host SSH asociada a una VM. Requiere el scope 'vms:host-key:rotate' (vms:write no basta) y queda auditado.")]
     public async Task<object> RotateHostKeyAsync(
         [Description("ID de la VM (formato 'vm_...').")] string vmId,
         [Description("Nueva huella SHA256 del host SSH (ej. 'SHA256:...').")] string newFingerprint,
         CancellationToken ct)
     {
-        if (!caller.HasScope(McpScopes.VmsWrite))
+        if (!caller.HasScope(McpScopes.VmsHostKeyRotate))
         {
-            return McpResponses.InsufficientScope(McpScopes.VmsWrite);
+            return McpResponses.InsufficientScope(McpScopes.VmsHostKeyRotate);
         }
-        var result = await mediator.Send(new RotateVmHostKeyCommand(vmId, newFingerprint), ct).ConfigureAwait(false);
+        var origin = HostKeyRotationOrigin.FromIds(caller.ApiKeyId, caller.UserId, HostKeyRotationOrigin.McpSurface);
+        var result = await mediator.Send(new RotateVmHostKeyCommand(vmId, newFingerprint, origin), ct).ConfigureAwait(false);
         if (!result.IsSuccess)
         {
             return McpResponses.FromError(result.Error);

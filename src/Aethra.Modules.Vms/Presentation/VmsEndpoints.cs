@@ -1,8 +1,12 @@
+using System.Security.Claims;
+using Aethra.Modules.Vms.Domain;
 using Aethra.Modules.Vms.UseCases.Vms.Commands;
 using Aethra.Modules.Vms.UseCases.Vms.Queries;
+using Aethra.Shared.Contracts.Authentication;
 using Aethra.Shared.Kernel.Errors;
 using Aethra.Shared.Kernel.Results;
 using MediatR;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -16,6 +20,7 @@ public static class VmsEndpoints
 {
     private const string ScopeRead = "scope:vms:read";
     private const string ScopeWrite = "scope:vms:write";
+    private const string ScopeRotateHostKey = "scope:vms:host-key:rotate";
     public const string SshProbeRateLimitPolicy = "aethra-ssh-probe";
 
     public static IEndpointRouteBuilder MapVmsEndpoints(this IEndpointRouteBuilder app)
@@ -46,9 +51,21 @@ public static class VmsEndpoints
         group.MapPost("/{vmId}/install/auto", async (
                 string vmId,
                 [FromBody] AutoInstallRequest body,
+                HttpContext http,
+                IAuthorizationService authorization,
                 IMediator mediator,
                 CancellationToken ct) =>
         {
+            // GH-137: rotar la huella desde el install exige el mismo permiso que rotarla directamente.
+            if (body.RotateHostKey
+                && !(await authorization.AuthorizeAsync(http.User, ScopeRotateHostKey)).Succeeded)
+            {
+                return Results.Json(new
+                {
+                    Code = "insufficient_scope",
+                    Message = "Rotar la huella SSH (rotateHostKey=true) requiere el scope 'vms:host-key:rotate'.",
+                }, statusCode: StatusCodes.Status403Forbidden);
+            }
             var creds = body.Ssh is null
                 ? null
                 : new SshCredentialsInput(
@@ -65,7 +82,9 @@ public static class VmsEndpoints
                 ContainerRuntime: body.ContainerRuntime ?? "docker",
                 DryRun: body.DryRun,
                 ExpectedHostKeyFingerprint: body.ExpectedHostKeyFingerprint ?? body.Ssh?.ExpectedHostKeyFingerprint,
-                RotateHostKey: body.RotateHostKey);
+                HostKeyRotation: body.RotateHostKey
+                    ? OriginOf(http.User, HostKeyRotationOrigin.InstallSurface)
+                    : null);
             var r = await mediator.Send(cmd, ct);
             return r.IsSuccess ? Results.Accepted(r.Value.InstallUrl, r.Value) : MapError(r.Error);
         })
@@ -105,16 +124,25 @@ public static class VmsEndpoints
         group.MapPost("/{vmId}/ssh/rotate-host-key", async (
                 string vmId,
                 [FromBody] RotateHostKeyRequest body,
+                HttpContext http,
                 IMediator mediator,
                 CancellationToken ct) =>
         {
-            var cmd = new RotateVmHostKeyCommand(vmId, body.NewFingerprint);
+            var cmd = new RotateVmHostKeyCommand(vmId, body.NewFingerprint,
+                OriginOf(http.User, HostKeyRotationOrigin.HttpSurface));
             var r = await mediator.Send(cmd, ct);
             return r.IsSuccess ? Results.Ok(r.Value) : MapError(r.Error);
         })
-        .RequireAuthorization(ScopeWrite)
+        .RequireAuthorization(ScopeRotateHostKey)
         .WithName("RotateVmHostKey")
-        .WithDescription("Rota explícitamente la huella SHA256 confiable del host SSH de una VM.");
+        .WithDescription("Rota explícitamente la huella SHA256 confiable del host SSH de una VM. Queda auditado.");
+
+        // GH-137 — Auditoría de rotaciones.
+        group.MapGet("/{vmId}/ssh/host-key-rotations", async (string vmId, IMediator mediator, CancellationToken ct) =>
+            ToResult(await mediator.Send(new ListVmHostKeyRotationsQuery(vmId), ct)))
+        .RequireAuthorization(ScopeRead)
+        .WithName("ListVmHostKeyRotations")
+        .WithDescription("Lista las últimas rotaciones de la huella SSH de una VM: anterior, nueva, actor, superficie y fecha.");
 
         // F11.4 — Estado de instalación.
         group.MapGet("/{vmId}/install/status", async (string vmId, IMediator mediator, CancellationToken ct) =>
@@ -246,6 +274,12 @@ public static class VmsEndpoints
 
         return app;
     }
+
+    private static HostKeyRotationOrigin OriginOf(ClaimsPrincipal user, string surface)
+        => HostKeyRotationOrigin.FromIds(
+            user.FindFirst(ApiKeyAuthSchemes.ApiKeyIdClaim)?.Value,
+            user.FindFirst(ClaimTypes.NameIdentifier)?.Value,
+            surface);
 
     private static string ResolveInstallScriptPath(IHostEnvironment env)
     {

@@ -1,6 +1,10 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Security.Claims;
+using System.Text.Json;
+using Aethra.Modules.Mcp.Security;
+using Aethra.Modules.Mcp.Tools;
+using Aethra.Modules.Vms.Domain;
 using Aethra.Modules.Vms.Presentation;
 using Aethra.Modules.Vms.UseCases.Dtos;
 using Aethra.Modules.Vms.UseCases.Vms.Commands;
@@ -156,7 +160,72 @@ public sealed class VmsSshHostKeyEndpointsTests(VmsSshHostKeyApiFactory factory)
     }
 
     [Fact]
-    public async Task RotateVmHostKey_with_write_scope_returns_ok_updated_vm()
+    public async Task RotateVmHostKey_with_only_write_scope_returns_forbidden()
+    {
+        // GH-137: vms:write instala, pero no puede volver a declarar de confianza un host distinto.
+        using var req = new HttpRequestMessage(HttpMethod.Post, "/api/vms/vm_01JTESTVM00000000000000/ssh/rotate-host-key")
+        {
+            Content = JsonContent.Create(new { newFingerprint = ValidFingerprint }),
+        };
+        req.Headers.Add(VmsSshHostKeyApiFactory.CallerHeader, "write-caller");
+
+        var response = await _client.SendAsync(req);
+        response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+    }
+
+    [Theory]
+    [InlineData("write-caller", true, HttpStatusCode.Forbidden)]
+    [InlineData("write-caller", false, HttpStatusCode.Accepted)]
+    [InlineData("rotate-caller", true, HttpStatusCode.Accepted)]
+    public async Task AutoInstall_only_rotates_the_host_key_with_the_rotate_scope(
+        string caller, bool rotateHostKey, HttpStatusCode expected)
+    {
+        var vmId = $"vm_{Guid.NewGuid():N}";
+        factory.Mediator.Send(Arg.Is<AutoInstallSatelliteCommand>(c => c.VmId == vmId), Arg.Any<CancellationToken>())
+            .Returns(Result<AutoInstallSatelliteResult>.Success(
+                new AutoInstallSatelliteResult(vmId, "Installing", "/status", "/hub")));
+
+        using var req = new HttpRequestMessage(HttpMethod.Post, $"/api/vms/{vmId}/install/auto")
+        {
+            Content = JsonContent.Create(new VmsEndpoints.AutoInstallRequest(
+                Ssh: null, InstallContainerRuntime: false, ContainerRuntime: "docker", DryRun: false,
+                ExpectedHostKeyFingerprint: ValidFingerprint, RotateHostKey: rotateHostKey)),
+        };
+        req.Headers.Add(VmsSshHostKeyApiFactory.CallerHeader, caller);
+
+        var response = await _client.SendAsync(req);
+        response.StatusCode.Should().Be(expected);
+
+        var origin = rotateHostKey ? new HostKeyRotationOrigin("api_key", "apk_test", "install") : null;
+        await factory.Mediator.Received(expected == HttpStatusCode.Accepted ? 1 : 0).Send(
+            Arg.Is<AutoInstallSatelliteCommand>(c => c.VmId == vmId && c.HostKeyRotation == origin),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData("vms:write", false)]
+    [InlineData("vms:host-key:rotate", true)]
+    [InlineData("*", true)]
+    public async Task Mcp_rotate_tool_requires_the_rotate_scope(string scope, bool allowed)
+    {
+        var mediator = Substitute.For<IMediator>();
+        mediator.Send(Arg.Any<RotateVmHostKeyCommand>(), Arg.Any<CancellationToken>())
+            .Returns(Result<VmDto>.Failure(Error.NotFound("vm.not_found", "no existe")));
+        var caller = Substitute.For<IMcpCallerContext>();
+        caller.HasScope(Arg.Any<string>()).Returns(c => scope == "*" || scope == c.Arg<string>());
+        caller.ApiKeyId.Returns("apk_test");
+
+        var response = await new VmInstallTools(mediator, caller).RotateHostKeyAsync(
+            "vm_1", ValidFingerprint, CancellationToken.None);
+
+        JsonSerializer.Serialize(response).Contains("insufficient_scope").Should().Be(!allowed);
+        await mediator.Received(allowed ? 1 : 0).Send(
+            Arg.Is<RotateVmHostKeyCommand>(c => c.Origin == new HostKeyRotationOrigin("api_key", "apk_test", "mcp")),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task RotateVmHostKey_with_rotate_scope_returns_ok_and_passes_the_actor()
     {
         factory.Mediator.Send(Arg.Any<RotateVmHostKeyCommand>(), Arg.Any<CancellationToken>())
             .Returns(Result<VmDto>.Success(new VmDto(
@@ -184,10 +253,13 @@ public sealed class VmsSshHostKeyEndpointsTests(VmsSshHostKeyApiFactory factory)
         {
             Content = JsonContent.Create(new { newFingerprint = ValidFingerprint }),
         };
-        req.Headers.Add(VmsSshHostKeyApiFactory.CallerHeader, "write-caller");
+        req.Headers.Add(VmsSshHostKeyApiFactory.CallerHeader, "rotate-caller");
 
         var response = await _client.SendAsync(req);
         response.StatusCode.Should().Be(HttpStatusCode.OK);
+        await factory.Mediator.Received(1).Send(
+            Arg.Is<RotateVmHostKeyCommand>(c => c.Origin == new HostKeyRotationOrigin("api_key", "apk_test", "http")),
+            Arg.Any<CancellationToken>());
 
         var body = await response.Content.ReadFromJsonAsync<VmDto>();
         body.Should().NotBeNull();
@@ -261,6 +333,11 @@ public sealed class VmsSshHostKeyApiFactory : AethraApiFactory
             {
                 claims.Add(new(ApiKeyAuthSchemes.ScopeClaim, "vms:read"));
                 claims.Add(new(ApiKeyAuthSchemes.ScopeClaim, "vms:write"));
+            }
+            else if (caller == "rotate-caller")
+            {
+                claims.Add(new(ApiKeyAuthSchemes.ScopeClaim, "vms:write"));
+                claims.Add(new(ApiKeyAuthSchemes.ScopeClaim, "vms:host-key:rotate"));
             }
 
             var principal = new ClaimsPrincipal(new ClaimsIdentity(claims, requestedScheme));

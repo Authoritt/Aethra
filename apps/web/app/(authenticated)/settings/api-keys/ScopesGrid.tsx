@@ -79,6 +79,7 @@ export const SCOPE_CATALOG: {
     scopes: [
       { value: "vms:read", descriptionKey: "scope_vms_read" },
       { value: "vms:write", descriptionKey: "scope_vms_write" },
+      { value: "vms:host-key:rotate", descriptionKey: "scope_vms_host_key_rotate" },
     ],
   },
   {

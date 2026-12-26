@@ -1655,6 +1655,7 @@
         "scope_cloudflare_write": "Sync and modify records.",
         "scope_vms_read": "List VMs and their state.",
         "scope_vms_write": "Register and deregister VMs.",
+        "scope_vms_host_key_rotate": "Replace the trusted SSH host key of a VM. Not included in vms:write.",
         "scope_notes_read": "Read notes and facts.",
         "scope_notes_write": "Create and edit notes.",
         "scope_context_read": "Read the consolidated /context."
