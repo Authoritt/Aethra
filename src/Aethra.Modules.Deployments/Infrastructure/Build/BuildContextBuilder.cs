@@ -45,6 +45,9 @@ public interface IBuildContextBuilder
         CancellationToken ct);
 }
 
+/// <summary>El servidor git rechazó la credencial o exige una; el mensaje ya viene sin secretos.</summary>
+public sealed class GitAuthenticationException(string message) : InvalidOperationException(message);
+
 /// <summary>
 /// Implementación sobre el <b>git CLI</b> (clone shallow + checkout del SHA). Empaqueta con
 /// <see cref="TarWriter"/> + GZip (built-in .NET) excluyendo <c>.git</c>, respetando
@@ -99,15 +102,21 @@ public sealed class BuildContextBuilder : IBuildContextBuilder
             var requestedRef = branch;
             branch = GitRefs.ToBranchShorthand(branch);
             log.Add($"Clonando {GitUrlRedactor.Redact(gitRepoUrl)} (ref pedido={requestedRef}, branch={branch})...");
-            var authEnv = BuildGitAuthEnvironment(gitRepoUrl, accessToken);
+            var (cloneUrl, authEnv) = GitHttpAuthentication.Prepare(gitRepoUrl, accessToken);
             var hasBranch = !string.IsNullOrWhiteSpace(branch);
             string[] cloneArgs = hasBranch
-                ? ["clone", "--depth", "1", "--branch", branch, "--single-branch", gitRepoUrl, workDir]
-                : ["clone", "--depth", "1", gitRepoUrl, workDir];
+                ? ["clone", "--depth", "1", "--branch", branch, "--single-branch", cloneUrl, workDir]
+                : ["clone", "--depth", "1", cloneUrl, workDir];
 
             var clone = await RunGitAsync(cloneArgs, workingDir: null, authEnv, ct).ConfigureAwait(false);
             if (clone.ExitCode != 0)
             {
+                if (GitHttpAuthentication.IsAuthenticationFailure(clone.StdErr))
+                {
+                    throw new GitAuthenticationException(
+                        "el servidor git rechazó la credencial, o el repositorio exige una (401/403). Revise o rote "
+                        + $"la credencial del template. Detalle: {GitUrlRedactor.Redact(Trim(clone.StdErr), accessToken)}");
+                }
                 // El clone con --branch falla si el ref no es branch/tag o no existe. NUNCA se
                 // construye el branch por defecto en su lugar: con ref explícito, el reintento clona
                 // el default solo como vehículo para traer ESE ref (fetch + checkout detached) y,
@@ -120,7 +129,7 @@ public sealed class BuildContextBuilder : IBuildContextBuilder
                 }
                 Directory.Delete(workDir, recursive: true);
                 Directory.CreateDirectory(workDir);
-                var retry = await RunGitAsync(["clone", "--depth", "1", gitRepoUrl, workDir], workingDir: null, authEnv, ct)
+                var retry = await RunGitAsync(["clone", "--depth", "1", cloneUrl, workDir], workingDir: null, authEnv, ct)
                     .ConfigureAwait(false);
                 if (retry.ExitCode != 0)
                 {
@@ -258,6 +267,10 @@ public sealed class BuildContextBuilder : IBuildContextBuilder
         }
         // Evita prompts interactivos de credenciales que colgarían el proceso.
         psi.Environment["GIT_TERMINAL_PROMPT"] = "0";
+        // Tras un 401 git consulta al credential helper; el de Windows (GCM) abriría un diálogo y colgaría.
+        psi.Environment["GCM_INTERACTIVE"] = "never";
+        // El stderr se clasifica por texto (GitHttpAuthentication): que no dependa del idioma del host.
+        psi.Environment["LC_ALL"] = "C";
 
         if (environment is not null)
         {
@@ -317,54 +330,6 @@ public sealed class BuildContextBuilder : IBuildContextBuilder
         return (proc.ExitCode, stdout.ToString(), stderr.ToString());
     }
 
-    /// <summary>
-    /// Configura las variables de entorno de git para autenticación HTTPS por token sin exponer
-    /// credenciales en argv ni persistirlas en .git/config (Issue #81).
-    /// Usa GIT_CONFIG_* para inyectar in-memory http.&lt;prefix&gt;.extraHeader con Basic auth.
-    /// </summary>
-    internal static Dictionary<string, string>? BuildGitAuthEnvironment(string gitRepoUrl, string? accessToken, IReadOnlyDictionary<string, string>? baseEnvironment = null)
-    {
-        if (string.IsNullOrWhiteSpace(accessToken))
-        {
-            return null;
-        }
-
-        if (!Uri.TryCreate(gitRepoUrl, UriKind.Absolute, out var uri))
-        {
-            return null;
-        }
-
-        if (!uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
-        {
-            return null;
-        }
-
-        if (!string.IsNullOrEmpty(uri.UserInfo))
-        {
-            // La URL ya contiene credenciales (p.ej. user:pass@host) — no duplicar.
-            return null;
-        }
-
-        var countStr = baseEnvironment is not null
-            ? (baseEnvironment.TryGetValue("GIT_CONFIG_COUNT", out var cVal) ? cVal : null)
-            : Environment.GetEnvironmentVariable("GIT_CONFIG_COUNT");
-
-        var baseCount = int.TryParse(countStr, out var parsed) && parsed >= 0 ? parsed : 0;
-        var index = baseCount;
-        var newCount = baseCount + 1;
-
-        var prefix = $"{uri.Scheme}://{uri.Authority}/";
-        var rawAuth = $"x-access-token:{accessToken}";
-        var base64Auth = Convert.ToBase64String(Encoding.UTF8.GetBytes(rawAuth));
-
-        return new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            ["GIT_CONFIG_COUNT"] = newCount.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            [$"GIT_CONFIG_KEY_{index}"] = $"http.{prefix}.extraHeader",
-            [$"GIT_CONFIG_VALUE_{index}"] = $"Authorization: Basic {base64Auth}",
-        };
-    }
-
     private static void TryKill(Process proc)
     {
         try { proc.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
@@ -376,11 +341,11 @@ public sealed class BuildContextBuilder : IBuildContextBuilder
     /// No toca URLs SSH ni URLs que ya traen credenciales (<c>user@host</c>).
     /// <para>
     /// Helper heredado (obsoleto). En la ejecución de build, el token se pasa vía variables de entorno
-    /// in-memory (<see cref="BuildGitAuthEnvironment"/>) para evitar exponer credenciales en los
+    /// in-memory (<see cref="GitHttpAuthentication"/>) para evitar exponer credenciales en los
     /// argumentos del proceso (argv) o en .git/config (Issue #81).
     /// </para>
     /// </summary>
-    [Obsolete("Legacy helper kept for backwards compatibility. Production builds pass tokens via BuildGitAuthEnvironment (GIT_CONFIG_*) to avoid argv and .git/config exposure (Issue #81).")]
+    [Obsolete("Legacy helper kept for backwards compatibility. Production builds pass tokens via GitHttpAuthentication (GIT_CONFIG_*) to avoid argv and .git/config exposure (Issue #81).")]
     internal static string ApplyAccessToken(string repoUrl, string? accessToken)
     {
         if (string.IsNullOrWhiteSpace(accessToken)
