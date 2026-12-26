@@ -92,6 +92,27 @@ public sealed class SshHostKeyHandlerTests
     }
 
     [Fact]
+    public async Task AutoInstall_dry_run_neither_enqueues_nor_rotates_the_stored_token()
+    {
+        using var db = CreateDb();
+        var vm = SeedVm(db, "dry-run-vm", pinnedFp: PinnedFp);
+        var before = await db.Vms.AsNoTracking().SingleAsync();
+
+        var handler = new AutoInstallSatelliteHandler(db, _clock, _codec, _queue, _config);
+        var creds = new SshCredentialsInput("10.0.0.5", 22, "root", "password", "pass123");
+        var result = await handler.Handle(
+            new AutoInstallSatelliteCommand(vm.Id.ToString(), creds, false, "docker", DryRun: true),
+            CancellationToken.None);
+
+        result.Value.Status.Should().Be("Planned");
+        _queue.EnqueuedJobs.Should().BeEmpty();
+        var after = await db.Vms.AsNoTracking().SingleAsync();
+        after.Satellite.Should().BeEquivalentTo(before.Satellite);
+        after.Status.Should().Be(before.Status);
+        after.SshCredentialsCipher.Should().BeNull();
+    }
+
+    [Fact]
     public async Task AutoInstall_with_mismatched_key_on_pinned_vm_without_rotate_flag_fails_with_conflict()
     {
         using var db = CreateDb();

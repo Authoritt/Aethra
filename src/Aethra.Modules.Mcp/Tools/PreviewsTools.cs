@@ -95,16 +95,23 @@ public sealed class PreviewsTools(IMediator mediator, IMcpCallerContext caller)
 
     [McpServerTool(Name = "aethra_set_auto_preview", Destructive = false, Idempotent = true, OpenWorld = false)]
     [RequiresScope(McpScopes.ProjectsWrite)]
-    [Description("Habilita o deshabilita el auto-create de Instances ephemerals al recibir un pull_request webhook."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+    [Description("Habilita o deshabilita el auto-create de Instances ephemerals al recibir un pull_request webhook.")]
     public async Task<object> SetAutoPreviewAsync(
         [Description("ID del Template.")] string templateId,
         [Description("true = habilitar; false = deshabilitar.")] bool enabled,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.ProjectsWrite))
         {
             return McpResponses.InsufficientScope(McpScopes.ProjectsWrite);
+        }
+        if (dryRun)
+        {
+            return await McpDryRun.PlanAsync(
+                mediator.Send(new Aethra.Modules.Projects.UseCases.Templates.Queries.GetTemplateByIdQuery(templateId), ct),
+                $"PATCH /api/templates/{templateId}/auto-preview",
+                t => new { templateId, current = new { t.autoPreviewPullRequests }, requested = new { autoPreviewPullRequests = enabled } }).ConfigureAwait(false);
         }
         var result = await mediator.Send(new SetAutoPreviewCommand(templateId, enabled), ct).ConfigureAwait(false);
         if (!result.IsSuccess)
@@ -123,12 +130,12 @@ public sealed class PreviewsTools(IMediator mediator, IMcpCallerContext caller)
     [McpServerTool(Name = "aethra_update_user_profile", Destructive = false, Idempotent = true, OpenWorld = false)]
     [RequiresScope(McpScopes.UsersWrite)]
     [Description("Actualiza el profile del propio usuario: por ahora solo gitHubUsername. " +
-        "El handle se usa para mapear PR.user.login → User al crear previews."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        "El handle se usa para mapear PR.user.login → User al crear previews.")]
     public async Task<object> UpdateUserProfileAsync(
         [Description("Handle de GitHub. Pasar null o string vacío + clear=true para limpiar.")] string? gitHubUsername,
         [Description("Si true, fuerza la limpieza del campo gitHubUsername.")] bool clearGitHubUsername,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.UsersWrite))
         {
@@ -140,6 +147,12 @@ public sealed class PreviewsTools(IMediator mediator, IMcpCallerContext caller)
             return McpResponses.Failure("user.not_a_real_user",
                 "El caller no tiene un userId Aethra asociado (¿API key sin owner?).",
                 "validation");
+        }
+        if (dryRun)
+        {
+            return McpResponses.DryRun(
+                $"PATCH /api/identity/users/{userId}",
+                new { userId, gitHubUsername, clearGitHubUsername });
         }
         var result = await mediator.Send(new UpdateUserCommand(
             UserId: userId,

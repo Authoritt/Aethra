@@ -1,4 +1,7 @@
+using System.Text.Json;
 using Aethra.Shared.Kernel.Errors;
+using ModelContextProtocol.Protocol.Types;
+using ModelContextProtocol.Utils.Json;
 
 namespace Aethra.Modules.Mcp.Security;
 
@@ -53,7 +56,7 @@ internal static class McpResponses
     };
 
     /// <summary>
-    /// Respuesta de dry_run: no se ejecuta la mutación. Devuelve el plan + el endpoint REST
+    /// Respuesta de dryRun: no se ejecuta la mutación. Devuelve el plan + el endpoint REST
     /// que se hubiera llamado + las sugerencias de siguientes pasos.
     /// </summary>
     public static object DryRun(string wouldCall, object plan, IReadOnlyList<NextAction>? nextActions = null) => new
@@ -63,5 +66,11 @@ internal static class McpResponses
         would_call = wouldCall,
         plan,
         next_actions = nextActions ?? [],
+    };
+
+    /// <summary>El mismo JSON que serializa el SDK cuando una tool devuelve <paramref name="payload"/>.</summary>
+    public static CallToolResponse ToCallToolResponse(object payload) => new()
+    {
+        Content = [new Content { Type = "text", Text = JsonSerializer.Serialize(payload, McpJsonUtilities.DefaultOptions) }],
     };
 }

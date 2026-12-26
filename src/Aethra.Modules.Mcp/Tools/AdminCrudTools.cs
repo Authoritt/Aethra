@@ -66,8 +66,7 @@ public sealed class AdminCrudTools(
     [McpServerTool(Name = "aethra_update_template", Destructive = false, Idempotent = true, OpenWorld = false)]
     [RequiresScope(McpScopes.ProjectsWrite)]
     [Description("Edita un Template (reemplaza name/description/source/build con los valores provistos — el slug NO cambia). " +
-        "buildType debe ser Dockerfile|DockerCompose|Nixpacks. Pasa los valores actuales para los campos que no quieras cambiar."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        "buildType debe ser Dockerfile|DockerCompose|Nixpacks. Pasa los valores actuales para los campos que no quieras cambiar.")]
     public async Task<object> UpdateTemplateAsync(
         [Description("ID del Template (formato 'tpl_...').")] string templateId,
         [Description("Nombre display.")] string name,
@@ -79,11 +78,26 @@ public sealed class AdminCrudTools(
         [Description("Path al Dockerfile (si buildType=Dockerfile).")] string? dockerfilePath,
         [Description("Path al compose (si buildType=DockerCompose).")] string? composeFilePath,
         [Description("Build args (opcional).")] IReadOnlyList<TemplateBuildArgDto>? buildArgs,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.ProjectsWrite))
         {
             return McpResponses.InsufficientScope(McpScopes.ProjectsWrite);
+        }
+        if (dryRun)
+        {
+            return await McpDryRun.PlanAsync(
+                mediator.Send(new Aethra.Modules.Projects.UseCases.Templates.Queries.GetTemplateByIdQuery(templateId), ct),
+                $"PATCH /api/templates/{templateId}",
+                t => new
+                {
+                    templateId,
+                    current = new { t.name, t.description, gitRepoUrl = McpDryRun.WithoutUserInfo(t.gitRepoUrl), t.branch, t.baseDirectory, t.buildType, t.dockerfilePath, t.composeFilePath, buildArgs = t.buildArgs.Select(a => a.key) },
+                    requested = new { name, description, gitRepoUrl = McpDryRun.WithoutUserInfo(gitRepoUrl), branch, baseDirectory, buildType, dockerfilePath, composeFilePath, buildArgs = buildArgs?.Select(a => a.key) },
+                    // Esta tool no recibe estos dos campos y el comando reemplaza la fuente entera: se pierden.
+                    cleared = new { t.watchPaths, t.accessTokenCredentialName },
+                }).ConfigureAwait(false);
         }
         var cmd = new UpdateTemplateCommand(
             templateId, name, description, gitRepoUrl, branch, baseDirectory,
@@ -116,15 +130,22 @@ public sealed class AdminCrudTools(
 
     [McpServerTool(Name = "aethra_rotate_webhook_secret", Destructive = true, Idempotent = false, OpenWorld = false)]
     [RequiresScope(McpScopes.ProjectsWrite)]
-    [Description("Rota el webhook secret de un Template. Devuelve el nuevo secreto en claro UNA vez — guárdalo, no se vuelve a mostrar."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+    [Description("Rota el webhook secret de un Template. Devuelve el nuevo secreto en claro UNA vez — guárdalo, no se vuelve a mostrar.")]
     public async Task<object> RotateWebhookSecretAsync(
         [Description("ID del Template.")] string templateId,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.ProjectsWrite))
         {
             return McpResponses.InsufficientScope(McpScopes.ProjectsWrite);
+        }
+        if (dryRun)
+        {
+            return await McpDryRun.PlanAsync(
+                mediator.Send(new Aethra.Modules.Projects.UseCases.Templates.Queries.GetTemplateByIdQuery(templateId), ct),
+                $"POST /api/templates/{templateId}/rotate-webhook-secret",
+                t => new { templateId, t.slug, action = "genera un webhook secret nuevo; el actual deja de valer al instante" }).ConfigureAwait(false);
         }
         var r = await mediator.Send(new RotateWebhookSecretCommand(templateId), ct).ConfigureAwait(false);
         return r.IsSuccess ? McpResponses.Ok(r.Value) : McpResponses.FromError(r.Error);
@@ -134,18 +155,25 @@ public sealed class AdminCrudTools(
     [McpServerTool(Name = "aethra_set_instance_tracked_ref", Destructive = false, Idempotent = true, OpenWorld = false)]
     [RequiresScope(McpScopes.ProjectsWrite)]
     [Description("Fija (o limpia) la rama que despliega una Instance. trackedRef null/vacío = heredar del template " +
-        "(mapping del environment o branch por defecto). Ej. 'refs/heads/feature-x' o 'develop'."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        "(mapping del environment o branch por defecto). Ej. 'refs/heads/feature-x' o 'develop'.")]
     public async Task<object> SetInstanceTrackedRefAsync(
         [Description("ID de la Instance (formato 'ins_...').")] string instanceId,
         [Description("Rama explícita, o null/vacío para heredar del template.")] string? trackedRef,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.ProjectsWrite))
         {
             return McpResponses.InsufficientScope(McpScopes.ProjectsWrite);
         }
         var value = string.IsNullOrWhiteSpace(trackedRef) ? null : trackedRef.Trim();
+        if (dryRun)
+        {
+            return await McpDryRun.PlanAsync(
+                mediator.Send(new GetInstanceByIdQuery(instanceId), ct),
+                $"PATCH /api/instances/{instanceId}/tracked-ref",
+                i => new { instanceId, current = new { i.trackedRef, i.effectiveTrackedRef }, requested = new { trackedRef = value } }).ConfigureAwait(false);
+        }
         var r = await mediator.Send(new SetTrackedRefCommand(instanceId, value), ct).ConfigureAwait(false);
         if (!r.IsSuccess)
         {
@@ -160,16 +188,23 @@ public sealed class AdminCrudTools(
 
     [McpServerTool(Name = "aethra_set_instance_autodeploy", Destructive = false, Idempotent = true, OpenWorld = false)]
     [RequiresScope(McpScopes.ProjectsWrite)]
-    [Description("Habilita o deshabilita el auto-deploy de una Instance cuando hay un nuevo build verde del template."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+    [Description("Habilita o deshabilita el auto-deploy de una Instance cuando hay un nuevo build verde del template.")]
     public async Task<object> SetInstanceAutoDeployAsync(
         [Description("ID de la Instance.")] string instanceId,
         [Description("true = habilitar; false = deshabilitar.")] bool enabled,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.ProjectsWrite))
         {
             return McpResponses.InsufficientScope(McpScopes.ProjectsWrite);
+        }
+        if (dryRun)
+        {
+            return await McpDryRun.PlanAsync(
+                mediator.Send(new GetInstanceByIdQuery(instanceId), ct),
+                $"POST /api/instances/{instanceId}/auto-deploy/{(enabled ? "enable" : "disable")}",
+                i => new { instanceId, current = new { i.autoDeployOnNewBuild }, requested = new { autoDeployOnNewBuild = enabled } }).ConfigureAwait(false);
         }
         var r = await mediator.Send(new SetAutoDeployCommand(instanceId, enabled), ct).ConfigureAwait(false);
         if (!r.IsSuccess)
@@ -183,18 +218,25 @@ public sealed class AdminCrudTools(
 
     [McpServerTool(Name = "aethra_set_custom_domain", Destructive = false, Idempotent = true, OpenWorld = false)]
     [RequiresScope(McpScopes.ProjectsWrite)]
-    [Description("Fija (o limpia) el dominio custom de una Instance. customDomain null/vacío vuelve al auto-hostname."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+    [Description("Fija (o limpia) el dominio custom de una Instance. customDomain null/vacío vuelve al auto-hostname.")]
     public async Task<object> SetCustomDomainAsync(
         [Description("ID de la Instance.")] string instanceId,
         [Description("Dominio custom (ej. 'app.cliente.com'), o null/vacío para limpiar.")] string? customDomain,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.ProjectsWrite))
         {
             return McpResponses.InsufficientScope(McpScopes.ProjectsWrite);
         }
         var value = string.IsNullOrWhiteSpace(customDomain) ? null : customDomain.Trim();
+        if (dryRun)
+        {
+            return await McpDryRun.PlanAsync(
+                mediator.Send(new GetInstanceByIdQuery(instanceId), ct),
+                $"POST /api/instances/{instanceId}/custom-domain",
+                i => new { instanceId, current = new { i.customDomain, i.autoHostname }, requested = new { customDomain = value } }).ConfigureAwait(false);
+        }
         var r = await mediator.Send(new SetCustomDomainCommand(instanceId, value), ct).ConfigureAwait(false);
         if (!r.IsSuccess)
         {
@@ -210,19 +252,27 @@ public sealed class AdminCrudTools(
     [Description("Fija (o quita) el hostname público de UN servicio del template en una Instance (OT-009). Gana sobre el"
         + " hostname del template ('api.{domain}'): p.ej. staging con api → 'pruebas-api.inonetickets.lat'. hostname null/vacío"
         + " quita el override (vuelve al del template). DESTRUCTIVO: reconcilia en background y borra las rutas (e ingress Direct) del host anterior. Rechaza un host que ya use otra instancia o ruta; {domain} de"
-        + " BuildArgs/Env NO cambia. [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + " BuildArgs/Env NO cambia.")]
     public async Task<object> SetServiceHostnameAsync(
         [Description("ID de la Instance (formato 'ins_...').")] string instanceId,
         [Description("Nombre del servicio tal como lo declara el template (ej. 'api', 'org', 'admin').")] string serviceName,
         [Description("FQDN del servicio en esta instancia (ej. 'pruebas-api.inonetickets.lat'), o null/vacío para quitarlo.")]
         string? hostname,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.ProjectsWrite))
         {
             return McpResponses.InsufficientScope(McpScopes.ProjectsWrite);
         }
         var value = string.IsNullOrWhiteSpace(hostname) ? null : hostname.Trim();
+        if (dryRun)
+        {
+            return await McpDryRun.PlanAsync(
+                mediator.Send(new GetInstanceByIdQuery(instanceId), ct),
+                $"{(value is null ? "DELETE" : "PUT")} /api/instances/{instanceId}/service-hostnames/{serviceName}",
+                i => new { instanceId, serviceName, current = new { serviceHostnames = i.serviceHostnames ?? [] }, requested = new { hostname = value }, action = "reconcilia en background y borra las rutas del host anterior del servicio" }).ConfigureAwait(false);
+        }
         var r = await mediator.Send(new SetServiceHostnameCommand(instanceId, serviceName, value), ct).ConfigureAwait(false);
         if (!r.IsSuccess)
         {
@@ -258,19 +308,26 @@ public sealed class AdminCrudTools(
     // ---------------------------------------------------------------- Clients
     [McpServerTool(Name = "aethra_update_client", Destructive = false, Idempotent = true, OpenWorld = false)]
     [RequiresScope(McpScopes.ProjectsWrite)]
-    [Description("Actualiza info administrativa de un Client (display name/descripción/email/billing tag). El slug NO cambia."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+    [Description("Actualiza info administrativa de un Client (display name/descripción/email/billing tag). El slug NO cambia.")]
     public async Task<object> UpdateClientAsync(
         [Description("ID del Client (formato 'cli_...').")] string clientId,
         [Description("Nombre display.")] string displayName,
         [Description("Descripción (opcional).")] string? description,
         [Description("Email de contacto (opcional).")] string? contactEmail,
         [Description("Billing tag (opcional).")] string? billingTag,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.ProjectsWrite))
         {
             return McpResponses.InsufficientScope(McpScopes.ProjectsWrite);
+        }
+        if (dryRun)
+        {
+            return await McpDryRun.PlanAsync(
+                mediator.Send(new Aethra.Modules.Projects.UseCases.Clients.Queries.GetClientByIdQuery(clientId), ct),
+                $"PATCH /api/clients/{clientId}",
+                c => new { clientId, current = new { c.displayName, c.description, c.contactEmail, c.billingTag }, requested = new { displayName, description, contactEmail, billingTag } }).ConfigureAwait(false);
         }
         var r = await mediator.Send(new UpdateClientCommand(clientId, displayName, description, contactEmail, billingTag), ct).ConfigureAwait(false);
         return r.IsSuccess ? McpResponses.Ok(new { client_id = clientId, updated = true }) : McpResponses.FromError(r.Error);
@@ -300,19 +357,26 @@ public sealed class AdminCrudTools(
     // ---------------------------------------------------------------- Projects
     [McpServerTool(Name = "aethra_update_project", Destructive = false, Idempotent = true, OpenWorld = false)]
     [RequiresScope(McpScopes.ProjectsWrite)]
-    [Description("Actualiza nombre y apariencia (descripción/color/icono) de un Project. El slug NO cambia."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+    [Description("Actualiza nombre y apariencia (descripción/color/icono) de un Project. El slug NO cambia.")]
     public async Task<object> UpdateProjectAsync(
         [Description("ID del Project (formato 'prj_...').")] string projectId,
         [Description("Nombre display.")] string name,
         [Description("Descripción (opcional).")] string? description,
         [Description("Color hex (opcional, ej. '#10b981').")] string? color,
         [Description("Nombre del icono (opcional).")] string? icon,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.ProjectsWrite))
         {
             return McpResponses.InsufficientScope(McpScopes.ProjectsWrite);
+        }
+        if (dryRun)
+        {
+            return await McpDryRun.PlanAsync(
+                mediator.Send(new Aethra.Modules.Projects.UseCases.Projects.Queries.GetProjectByIdQuery(projectId), ct),
+                $"PATCH /api/projects/{projectId}",
+                p => new { projectId, current = new { p.name, p.description, p.color, p.icon }, requested = new { name, description, color, icon } }).ConfigureAwait(false);
         }
         var r = await mediator.Send(new UpdateProjectCommand(projectId, name, description, color, icon), ct).ConfigureAwait(false);
         return r.IsSuccess ? McpResponses.Ok(new { project_id = projectId, updated = true }) : McpResponses.FromError(r.Error);
@@ -322,17 +386,24 @@ public sealed class AdminCrudTools(
     [McpServerTool(Name = "aethra_update_service", Destructive = false, Idempotent = true, OpenWorld = false)]
     [RequiresScope(McpScopes.ServicesWrite)]
     [Description("Actualiza metadata editable de un ManagedService: nombre display y exposición externa. " +
-        "Slug/imagen/puerto/VM son inmutables. Devuelve el detalle actualizado."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        "Slug/imagen/puerto/VM son inmutables. Devuelve el detalle actualizado.")]
     public async Task<object> UpdateServiceAsync(
         [Description("ID del ManagedService (formato 'svc_...').")] string serviceId,
         [Description("Nombre display.")] string name,
         [Description("true = expone el servicio a Internet.")] bool exposedExternally,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.ServicesWrite))
         {
             return McpResponses.InsufficientScope(McpScopes.ServicesWrite);
+        }
+        if (dryRun)
+        {
+            return await McpDryRun.PlanAsync(
+                mediator.Send(new Aethra.Modules.Services.UseCases.Queries.GetServiceByIdQuery(serviceId), ct),
+                $"PATCH /api/services/{serviceId}",
+                s => new { serviceId, current = new { name = s.Name, exposedExternally = s.ExposedExternally }, requested = new { name, exposedExternally } }).ConfigureAwait(false);
         }
         var r = await mediator.Send(new UpdateServiceCommand(serviceId, name, exposedExternally), ct).ConfigureAwait(false);
         return r.IsSuccess ? McpResponses.Ok(r.Value) : McpResponses.FromError(r.Error);
@@ -362,19 +433,26 @@ public sealed class AdminCrudTools(
     // ---------------------------------------------------------------- Vms
     [McpServerTool(Name = "aethra_update_vm", Destructive = false, Idempotent = true, OpenWorld = false)]
     [RequiresScope(McpScopes.VmsWrite)]
-    [Description("Actualiza metadata editable de una VM (nombre, IPs pública/privada, descripción). El slug es inmutable."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+    [Description("Actualiza metadata editable de una VM (nombre, IPs pública/privada, descripción). El slug es inmutable.")]
     public async Task<object> UpdateVmAsync(
         [Description("ID de la VM (formato 'vm_...').")] string vmId,
         [Description("Nombre display.")] string name,
         [Description("IP pública (opcional).")] string? publicIp,
         [Description("IP privada (opcional).")] string? privateIp,
         [Description("Descripción (opcional).")] string? description,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.VmsWrite))
         {
             return McpResponses.InsufficientScope(McpScopes.VmsWrite);
+        }
+        if (dryRun)
+        {
+            return await McpDryRun.PlanAsync(
+                mediator.Send(new Aethra.Modules.Vms.UseCases.Vms.Queries.GetVmByIdQuery(vmId), ct),
+                $"PATCH /api/vms/{vmId}",
+                v => new { vmId, current = new { name = v.Name, publicIp = v.PublicIp, privateIp = v.PrivateIp, description = v.Description }, requested = new { name, publicIp, privateIp, description } }).ConfigureAwait(false);
         }
         var r = await mediator.Send(new UpdateVmCommand(vmId, name, publicIp, privateIp, description), ct).ConfigureAwait(false);
         return r.IsSuccess ? McpResponses.Ok(new { vm_id = vmId, updated = true }) : McpResponses.FromError(r.Error);
@@ -407,17 +485,24 @@ public sealed class AdminCrudTools(
     [McpServerTool(Name = "aethra_update_role", Destructive = false, Idempotent = true, OpenWorld = false)]
     [RequiresScope(McpScopes.UsersWrite)]
     [Description("Edita un rol custom (displayName + scopes). Los roles del sistema no se pueden modificar. " +
-        "Reemplaza la lista de scopes completa — pasa los scopes actuales que quieras conservar."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        "Reemplaza la lista de scopes completa — pasa los scopes actuales que quieras conservar.")]
     public async Task<object> UpdateRoleAsync(
         [Description("ID del Role (formato 'rol_...').")] string roleId,
         [Description("Nombre display.")] string displayName,
         [Description("Lista completa de scopes del rol.")] IReadOnlyList<string> scopes,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.UsersWrite))
         {
             return McpResponses.InsufficientScope(McpScopes.UsersWrite);
+        }
+        if (dryRun)
+        {
+            return await McpDryRun.PlanAsync(
+                McpDryRun.FindAsync(mediator.Send(new Aethra.Modules.Identity.UseCases.Queries.ListRolesQuery(), ct), r => r.Id == roleId, roleId),
+                $"PATCH /api/identity/roles/{roleId}",
+                r => new { roleId, isSystem = r.IsSystem, current = new { displayName = r.DisplayName, scopes = r.Scopes }, requested = new { displayName, scopes } }).ConfigureAwait(false);
         }
         using var grantContext = currentPrincipal.UseScopes(caller.Scopes);
         var r = await mediator.Send(new UpdateRoleCommand(roleId, displayName, scopes), ct).ConfigureAwait(false);

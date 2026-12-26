@@ -21,13 +21,13 @@ public sealed class EnvVarsTools(IEnvVarWriter envVarWriter, IMediator mediator,
 
     [McpServerTool(Name = "aethra_set_env_vars", Destructive = true, Idempotent = true, OpenWorld = false)]
     [RequiresScope(McpScopes.ProjectsWrite)]
-    [Description("Upsert idempotente de env vars en un scope (project|template|client|instance). Cada var se etiqueta con el source 'mcp:apikey:{id}' para revoke selectivo."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+    [Description("Upsert idempotente de env vars en un scope (project|template|client|instance). Cada var se etiqueta con el source 'mcp:apikey:{id}' para revoke selectivo.")]
     public async Task<object> SetEnvVarsAsync(
         [Description("Tipo de scope: 'project', 'template', 'client' o 'instance'.")] string scopeType,
         [Description("ID del scope (prj_*, tpl_*, cli_*, ins_*).")] string scopeId,
         [Description("Lista de variables a inyectar.")] IReadOnlyList<EnvVarInput> vars,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.ProjectsWrite))
         {
@@ -46,6 +46,23 @@ public sealed class EnvVarsTools(IEnvVarWriter envVarWriter, IMediator mediator,
 
         var upserts = vars.Select(v => new EnvVarUpsert(v.Key, v.Value, v.IsBuildTime, v.IsRuntime)).ToList();
 
+        if (dryRun)
+        {
+            return await McpDryRun.PlanAsync(
+                mediator.Send(new ListEnvVarsQuery(scope.ToString(), scopeId), ct),
+                "PUT /api/env-vars",
+                existing => new
+                {
+                    scope = scope.ToString(),
+                    scopeId,
+                    // Solo nombres: ni el valor actual ni el nuevo salen en el plan.
+                    create = upserts.Select(v => v.Key.Trim()).Except(existing.Select(e => e.Key)).ToList(),
+                    overwrite = existing
+                            .Where(e => upserts.Any(v => v.Key.Trim() == e.Key))
+                            .Select(e => new { key = e.Key, previousSource = e.Source }),
+                    source = caller.AuditSource,
+                }).ConfigureAwait(false);
+        }
         try
         {
             await envVarWriter.UpsertManyAsync(scope, scopeId, caller.AuditSource, upserts, ct).ConfigureAwait(false);
@@ -102,7 +119,7 @@ public sealed class EnvVarsTools(IEnvVarWriter envVarWriter, IMediator mediator,
     [McpServerTool(Name = "aethra_delete_env_var", Destructive = true, Idempotent = true, OpenWorld = false)]
     [RequiresScope(McpScopes.ProjectsWrite)]
     [Description("Elimina una env var (no secreta) por key de un scope (project|template|client|instance). "
-        + "Usá dry_run=true primero para confirmar.")]
+        + "Usá dryRun=true primero para confirmar.")]
     public async Task<object> DeleteEnvVarAsync(
         [Description("Tipo de scope: 'project', 'template', 'client' o 'instance'.")] string scopeType,
         [Description("ID del scope (prj_*, tpl_*, cli_*, ins_*).")] string scopeId,
@@ -129,7 +146,7 @@ public sealed class EnvVarsTools(IEnvVarWriter envVarWriter, IMediator mediator,
     [McpServerTool(Name = "aethra_delete_secret", Destructive = true, Idempotent = true, OpenWorld = false)]
     [RequiresScope(McpScopes.ProjectsWrite)]
     [Description("Elimina un secreto por key de un scope (borra el cipher persistido). El valor nunca se expuso. "
-        + "Usá dry_run=true primero para confirmar.")]
+        + "Usá dryRun=true primero para confirmar.")]
     public async Task<object> DeleteSecretAsync(
         [Description("Tipo de scope: 'project', 'template', 'client' o 'instance'.")] string scopeType,
         [Description("ID del scope (prj_*, tpl_*, cli_*, ins_*).")] string scopeId,

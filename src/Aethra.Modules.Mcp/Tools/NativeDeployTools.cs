@@ -46,12 +46,12 @@ public sealed class NativeDeployTools(IMediator mediator, IMcpCallerContext call
 
     [McpServerTool(Name = "aethra_set_template_services", Destructive = true, Idempotent = true, OpenWorld = false)]
     [RequiresScope(McpScopes.ProjectsWrite)]
-    [Description("Define la topología de servicios multi-contenedor de un Template (reemplaza el set). Cada servicio puede construirse desde git o usar una imagen prebuilt de registry."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+    [Description("Define la topología de servicios multi-contenedor de un Template (reemplaza el set). Cada servicio puede construirse desde git o usar una imagen prebuilt de registry.")]
     public async Task<object> SetServicesAsync(
         [Description("ID del template (formato 'tpl_...').")] string templateId,
         [Description("Lista de servicios del template.")] IReadOnlyList<McpTemplateService> services,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.ProjectsWrite))
         {
@@ -63,6 +63,20 @@ public sealed class NativeDeployTools(IMediator mediator, IMcpCallerContext call
                 s.Volumes?.Select(v => new TemplateVolumeInput(v.Name, v.ContainerPath, v.ReadOnly)).ToList(),
                 s.Hostname, s.BuildContext))
             .ToList();
+        if (dryRun)
+        {
+            return await McpDryRun.PlanAsync(
+                mediator.Send(new Aethra.Modules.Projects.UseCases.Templates.Queries.GetTemplateByIdQuery(templateId), ct),
+                $"PUT /api/templates/{templateId}/services",
+                t => new
+                {
+                    templateId,
+                    action = "reemplaza el conjunto completo de servicios",
+                    current = t.services.Select(s => s.name),
+                    requested = mapped.Select(s => new { s.Name, s.Image, s.Port, s.BuildMode, s.Hostname }),
+                    removed = t.services.Select(s => s.name).Except(mapped.Select(s => s.Name)).ToList(),
+                }).ConfigureAwait(false);
+        }
         var result = await mediator.Send(new SetTemplateServicesCommand(templateId, mapped), ct).ConfigureAwait(false);
         return result.IsSuccess
             ? McpResponses.Ok(new { templateId, services = mapped.Count })
@@ -71,19 +85,23 @@ public sealed class NativeDeployTools(IMediator mediator, IMcpCallerContext call
 
     [McpServerTool(Name = "aethra_deploy_instance_native", Destructive = false, Idempotent = false, OpenWorld = false)]
     [RequiresScope(McpScopes.DeploymentsTrigger)]
-    [Description("Dispara el deploy NATIVO multi-contenedor de una Instance en background (un contenedor por servicio del template, build-from-git/registry, healthcheck + rutas). Devuelve al instante; el deploy corre async."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+    [Description("Dispara el deploy NATIVO multi-contenedor de una Instance en background (un contenedor por servicio del template, build-from-git/registry, healthcheck + rutas). Devuelve al instante; el deploy corre async.")]
     public async Task<object> DeployAsync(
         [Description("ID de la instance (formato 'ins_...').")] string instanceId,
         [Description("Servicio puntual a desplegar. Null/vacío = todos los servicios del template.")]
         string? serviceName,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.DeploymentsTrigger))
         {
             return McpResponses.InsufficientScope(McpScopes.DeploymentsTrigger);
         }
         var normalizedService = string.IsNullOrWhiteSpace(serviceName) ? null : serviceName.Trim();
+        if (dryRun)
+        {
+            return await McpDryRun.NativeDeployAsync(mediator, instanceId, normalizedService, ct).ConfigureAwait(false);
+        }
         await mediator.Publish(new NativeRedeployRequestedIntegrationEvent(instanceId, "mcp", normalizedService), ct).ConfigureAwait(false);
         return McpResponses.Ok(new
         {

@@ -32,8 +32,7 @@ public sealed class ScheduledJobsTools(IMediator mediator, IMcpCallerContext cal
     [McpServerTool(Name = "aethra_create_scheduled_job", Destructive = false, Idempotent = false, OpenWorld = false)]
     [RequiresScope(McpScopes.ServicesWrite)]
     [Description("Crea un scheduled job que se ejecuta dentro del contenedor del Managed Service según cron expression. " +
-        "Cron formato 5 campos: 'minute hour day month dayOfWeek' (ej. '0 2 * * *' = todos los días a las 02:00)."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        "Cron formato 5 campos: 'minute hour day month dayOfWeek' (ej. '0 2 * * *' = todos los días a las 02:00).")]
     public async Task<object> CreateAsync(
         [Description("ID del Managed Service (formato 'svc_...').")] string serviceId,
         [Description("Nombre human-readable del job.")] string name,
@@ -43,11 +42,19 @@ public sealed class ScheduledJobsTools(IMediator mediator, IMcpCallerContext cal
         [Description("Zona horaria IANA (ej. 'America/Bogota'). Default 'UTC'.")] string? timeZone,
         [Description("Máximo de ejecuciones concurrentes (1+). Default 1.")] int? maxConcurrent,
         [Description("Timeout en segundos. Default 300.")] int? timeoutSeconds,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.ServicesWrite))
         {
             return McpResponses.InsufficientScope(McpScopes.ServicesWrite);
+        }
+        if (dryRun)
+        {
+            return await McpDryRun.PlanAsync(
+                mediator.Send(new Aethra.Modules.Services.UseCases.Queries.GetServiceByIdQuery(serviceId), ct),
+                $"POST /api/services/{serviceId}/scheduled-jobs",
+                s => new { serviceId, container = s.ContainerName, name, command, cronExpression, description, timeZone, maxConcurrent, timeoutSeconds }).ConfigureAwait(false);
         }
         var cmd = new CreateScheduledJobCommand(serviceId, name, description, command,
             cronExpression, timeZone, maxConcurrent, timeoutSeconds);
@@ -123,8 +130,7 @@ public sealed class ScheduledJobsTools(IMediator mediator, IMcpCallerContext cal
     [RequiresScope(McpScopes.ServicesWrite)]
     [Description("Actualiza (patch) un scheduled job: sólo cambia los campos provistos; los omitidos quedan igual. "
         + "Permite pausar/reanudar (enabled), cambiar el cron, el comando, timezone, concurrencia y timeout. "
-        + "Devuelve el job actualizado."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + "Devuelve el job actualizado.")]
     public async Task<object> UpdateJobAsync(
         [Description("ID del scheduled job (formato 'sch_...').")] string jobId,
         [Description("Nuevo nombre display. Omitir/null = no cambiar.")] string? name,
@@ -135,11 +141,23 @@ public sealed class ScheduledJobsTools(IMediator mediator, IMcpCallerContext cal
         [Description("Máx. ejecuciones concurrentes. Omitir/null = no cambiar.")] int? maxConcurrent,
         [Description("Timeout por ejecución en segundos. Omitir/null = no cambiar.")] int? timeoutSeconds,
         [Description("true = habilita el job, false = lo pausa. Omitir/null = no cambiar.")] bool? enabled,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.ServicesWrite))
         {
             return McpResponses.InsufficientScope(McpScopes.ServicesWrite);
+        }
+        if (dryRun)
+        {
+            return await McpDryRun.PlanAsync(
+                McpDryRun.FindInAsync(
+                    mediator.Send(new Aethra.Modules.Services.UseCases.Queries.ListServicesQuery(), ct),
+                    s => mediator.Send(new ListScheduledJobsQuery(s.Id), ct),
+                    j => j.Id == jobId,
+                    jobId),
+                $"PATCH /api/scheduled-jobs/{jobId}",
+                j => new { jobId, current = new { name = j.Name, description = j.Description, command = j.Command, cronExpression = j.CronExpression, timeZone = j.TimeZone, maxConcurrent = j.MaxConcurrent, timeoutSeconds = j.TimeoutSeconds, enabled = j.Enabled }, requested = new { name, description, command, cronExpression, timeZone, maxConcurrent, timeoutSeconds, enabled }, note = "null = no cambia" }).ConfigureAwait(false);
         }
         var cmd = new UpdateScheduledJobCommand(
             jobId, name, description, command, cronExpression, timeZone, maxConcurrent, timeoutSeconds, enabled);
@@ -150,7 +168,7 @@ public sealed class ScheduledJobsTools(IMediator mediator, IMcpCallerContext cal
     [McpServerTool(Name = "aethra_delete_scheduled_job", Destructive = true, Idempotent = true, OpenWorld = false)]
     [RequiresScope(McpScopes.ServicesWrite)]
     [Description("Elimina un scheduled job: deja de ejecutarse en su cron. El historial de runs ya registrado "
-        + "(consultable con aethra_list_scheduled_job_runs) no se altera. Usá dry_run=true primero para confirmar.")]
+        + "(consultable con aethra_list_scheduled_job_runs) no se altera. Usá dryRun=true primero para confirmar.")]
     public async Task<object> DeleteJobAsync(
         [Description("ID del scheduled job (formato 'sch_...').")] string jobId,
         [Description("Si true, NO borra — devuelve el plan.")] bool dryRun,

@@ -12,7 +12,7 @@ namespace Aethra.Modules.Mcp.Tools;
 ///
 /// <para>
 /// IMPORTANTE: <see cref="RestoreServiceAsync"/> y <see cref="DeleteBackupAsync"/> recomendamos
-/// llamarlos primero con dry_run=true para ver el plan, y solo entonces re-ejecutar sin dry_run.
+/// llamarlos primero con dryRun=true para ver el plan, y solo entonces re-ejecutar sin dryRun.
 /// </para>
 /// </summary>
 [McpServerToolType]
@@ -60,19 +60,32 @@ public sealed class BackupsTools(IMediator mediator, IMcpCallerContext caller)
         + "'satellite://auto' / 'satellite://<vmId>' (guarda el backup en el disco de un SATÉLITE con espacio libre "
         + "para no llenar el central; 'auto' elige el satélite conectado con más disco; cap ~60 MiB/backup, para más "
         + "grande usar s3://). Pasar cron vacío/null limpia la política (desactiva los backups programados; los "
-        + "on-demand vía aethra_backup_service siguen disponibles)."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + "on-demand vía aethra_backup_service siguen disponibles).")]
     public async Task<object> SetBackupPolicyAsync(
         [Description("ID del Managed Service (formato 'svc_...').")] string serviceId,
         [Description("Cron (ej. '0 2 * * *' = 02:00 diario). Vacío/null = desactivar backups automáticos.")] string? cronExpression,
         [Description("Cuántos backups retener (>0). Requerido cuando se setea cron.")] int? retentionCount,
         [Description("Destino: 'volume://path', 's3://bucket/prefix', o 'satellite://auto' (satélite con más disco "
             + "libre) / 'satellite://<vmId>'. Requerido cuando se setea cron.")] string? destination,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.ServicesWrite))
         {
             return McpResponses.InsufficientScope(McpScopes.ServicesWrite);
+        }
+        if (dryRun)
+        {
+            return await McpDryRun.PlanAsync(
+                mediator.Send(new GetBackupPolicyQuery(serviceId), ct),
+                $"PUT /api/services/{serviceId}/backup-policy",
+                p => new
+                {
+                    serviceId,
+                    current = p,
+                    requested = string.IsNullOrWhiteSpace(cronExpression) ? null : new { cronExpression, retentionCount, destination },
+                    action = string.IsNullOrWhiteSpace(cronExpression) ? "desactiva los backups programados" : "guarda la política",
+                }).ConfigureAwait(false);
         }
         var result = await mediator
             .Send(new SetBackupPolicyCommand(serviceId, cronExpression, retentionCount, destination), ct)
@@ -130,7 +143,7 @@ public sealed class BackupsTools(IMediator mediator, IMcpCallerContext caller)
     [McpServerTool(Name = "aethra_restore_service", Destructive = true, Idempotent = false, OpenWorld = true)]
     [RequiresScope(McpScopes.ServicesWrite)]
     [Description("CRITICAL: restaura un backup sobre el servicio actual. Sobreescribe datos. " +
-        "Siempre llamá primero con dry_run=true para revisar el plan, después sin dry_run para ejecutar.")]
+        "Siempre llamá primero con dryRun=true para revisar el plan, después sin dryRun para ejecutar.")]
     public async Task<object> RestoreServiceAsync(
         [Description("ID del Managed Service (formato 'svc_...').")] string serviceId,
         [Description("ID del backup a restaurar (formato 'bkp_...').")] string backupId,
@@ -150,7 +163,7 @@ public sealed class BackupsTools(IMediator mediator, IMcpCallerContext caller)
                     serviceId,
                     backupId,
                     impact = "Overwrites current service data with the backup snapshot.",
-                    recommendation = "Para ejecutar realmente, re-llamá con dry_run=false.",
+                    recommendation = "Para ejecutar realmente, re-llamá con dryRun=false.",
                 });
         }
         var result = await mediator.Send(new RestoreBackupCommand(serviceId, backupId), ct).ConfigureAwait(false);
@@ -171,7 +184,7 @@ public sealed class BackupsTools(IMediator mediator, IMcpCallerContext caller)
 
     [McpServerTool(Name = "aethra_delete_backup", Destructive = true, Idempotent = false, OpenWorld = false)]
     [RequiresScope(McpScopes.ServicesWrite)]
-    [Description("Borra un backup (el archivo físico + el row). Usá dry_run=true primero para confirmar.")]
+    [Description("Borra un backup (el archivo físico + el row). Usá dryRun=true primero para confirmar.")]
     public async Task<object> DeleteBackupAsync(
         [Description("ID del Managed Service (formato 'svc_...'). Solo se usa para context — el handler valida que el backup pertenezca al servicio.")] string serviceId,
         [Description("ID del backup a borrar (formato 'bkp_...').")] string backupId,

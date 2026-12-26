@@ -1,9 +1,7 @@
 using System.Reflection;
-using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using ModelContextProtocol.Protocol.Types;
 using ModelContextProtocol.Server;
-using ModelContextProtocol.Utils.Json;
 
 namespace Aethra.Modules.Mcp.Security;
 
@@ -35,19 +33,8 @@ internal sealed class ScopeEnforcingTool(McpServerTool inner, IReadOnlyList<Requ
     }
 
     /// <summary>Mismo JSON que devolvía la guarda del cuerpo: los clientes no notan el cambio.</summary>
-    private static CallToolResponse Denied(RequiresScopeAttribute requirement) => new()
-    {
-        Content =
-        [
-            new Content
-            {
-                Type = "text",
-                Text = JsonSerializer.Serialize(
-                    McpResponses.InsufficientScope(string.Join("' o '", requirement.AnyOf)),
-                    McpJsonUtilities.DefaultOptions),
-            },
-        ],
-    };
+    private static CallToolResponse Denied(RequiresScopeAttribute requirement)
+        => McpResponses.ToCallToolResponse(McpResponses.InsufficientScope(string.Join("' o '", requirement.AnyOf)));
 }
 
 internal static class ScopeEnforcingToolRegistration
@@ -81,9 +68,9 @@ internal static class ScopeEnforcingToolRegistration
                 }
 
                 services.AddSingleton<McpServerTool>(sp => new ScopeEnforcingTool(
-                    method.IsStatic
+                    new DryRunGuardTool(method.IsStatic
                         ? McpServerTool.Create(method, (object?)null, new McpServerToolCreateOptions { Services = sp })
-                        : McpServerTool.Create(method, type, new McpServerToolCreateOptions { Services = sp }),
+                        : McpServerTool.Create(method, type, new McpServerToolCreateOptions { Services = sp })),
                     requirements));
             }
         }
