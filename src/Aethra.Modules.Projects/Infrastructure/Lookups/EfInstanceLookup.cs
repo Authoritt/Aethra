@@ -1,5 +1,6 @@
 using Aethra.Modules.Projects.Domain.Instances;
 using Aethra.Modules.Projects.Domain.Templates;
+using Aethra.Shared.Contracts.Containers;
 using Aethra.Shared.Contracts.Projects;
 using Microsoft.EntityFrameworkCore;
 
@@ -159,7 +160,10 @@ internal sealed class EfInstanceLookup(ProjectsDbContext db) : IInstanceLookup
             TrackedRef: i.TrackedRef,
             IsEphemeral: i.IsEphemeral,
             CreatedByUserId: i.CreatedByUserId,
-            ServiceHostnames: ToServiceHostnameMap(i.ServiceHostnames));
+            ServiceHostnames: ToServiceHostnameMap(i.ServiceHostnames),
+            Healthcheck: i.Healthcheck is { } hc
+                ? new HealthcheckSpec(hc.Test, hc.IntervalSeconds, hc.Retries, hc.TimeoutSeconds, hc.StartPeriodSeconds)
+                : null);
     }
 
     /// <summary>OT-009 — overrides de host por servicio; null si no hay (= camino histórico).</summary>

@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace Aethra.Shared.Contracts.Containers;
 
 /// <summary>
@@ -52,4 +54,18 @@ public sealed record HealthcheckSpec(
     int IntervalSeconds,
     int Retries,
     int? TimeoutSeconds,
-    int? StartPeriodSeconds);
+    int? StartPeriodSeconds)
+{
+    /// <summary>
+    /// Valor de <c>--health-cmd</c> para el CLI de Podman. La forma exec (<c>CMD</c>) va como array
+    /// JSON: unida con espacios la reinterpretaría un shell y se perderían los límites de cada
+    /// argumento (<c>["CMD","sh","-c","a b"]</c> acabaría ejecutando <c>sh -c a</c>).
+    /// </summary>
+    public string ToCliHealthCommand() => Test.Count == 0 ? string.Empty : Test[0] switch
+    {
+        "NONE" => "none",
+        "CMD" => JsonSerializer.Serialize(Test.Skip(1)),
+        "CMD-SHELL" => string.Join(' ', Test.Skip(1)),
+        _ => string.Join(' ', Test),
+    };
+}

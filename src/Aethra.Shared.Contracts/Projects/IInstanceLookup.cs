@@ -1,3 +1,5 @@
+using Aethra.Shared.Contracts.Containers;
+
 namespace Aethra.Shared.Contracts.Projects;
 
 /// <summary>
@@ -62,4 +64,6 @@ public sealed record InstanceForDeployView(
     string? CreatedByUserId = null,
     // OT-009 — hostname público por servicio fijado EN ESTA instancia (clave = nombre del servicio,
     // case-insensitive). Gana sobre svc.Hostname del template. null/vacío = comportamiento histórico.
-    IReadOnlyDictionary<string, string>? ServiceHostnames = null);
+    IReadOnlyDictionary<string, string>? ServiceHostnames = null,
+    // gh#51 — healthcheck configurado en la instancia. null = se respeta el que declare la imagen.
+    HealthcheckSpec? Healthcheck = null);

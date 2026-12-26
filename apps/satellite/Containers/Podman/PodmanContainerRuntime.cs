@@ -329,8 +329,7 @@ public sealed partial class PodmanContainerRuntime : IContainerRuntime
             if (spec.Healthcheck is { } hc)
             {
                 args.Add("--health-cmd");
-                args.Add(string.Join(" ", hc.Test.Skip(hc.Test.Count > 0
-                    && (hc.Test[0] == "CMD" || hc.Test[0] == "CMD-SHELL") ? 1 : 0)));
+                args.Add(hc.ToCliHealthCommand());
                 args.Add("--health-interval");
                 args.Add(string.Create(CultureInfo.InvariantCulture, $"{hc.IntervalSeconds}s"));
                 args.Add("--health-retries");

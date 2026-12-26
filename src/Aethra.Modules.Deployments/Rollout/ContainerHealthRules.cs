@@ -34,7 +34,12 @@ public enum ContainerHealthState
 /// <c>true</c> solo si hay al menos un contenedor objetivo y todos están <see cref="ContainerHealthState.Healthy"/>.
 /// </param>
 /// <param name="Blockers">Motivo por contenedor no sano, listo para el log del deployment y el error del resultado.</param>
-public sealed record RolloutHealthVerdict(bool AllHealthy, IReadOnlyList<string> Blockers);
+/// <param name="OnlyStarting">
+/// <c>true</c> si lo ÚNICO que bloquea son contenedores cuyo healthcheck aún no ha dado veredicto
+/// (<see cref="ContainerHealthState.Starting"/>): es el solo caso en que tiene sentido seguir esperando.
+/// </param>
+public sealed record RolloutHealthVerdict(
+    bool AllHealthy, IReadOnlyList<string> Blockers, bool OnlyStarting = false);
 
 /// <summary>
 /// OT-006 <c>#51</c> — decide si el reemplazo de un rollout nativo está SANO.
@@ -59,9 +64,8 @@ public sealed record RolloutHealthVerdict(bool AllHealthy, IReadOnlyList<string>
 /// <c>paradoxbox-*</c>— reportan <c>"Up N días"</c> SIN sufijo de salud porque sus imágenes no declaran
 /// <c>HEALTHCHECK</c>; el único de la VM que lo declara reporta <c>"Up 3 days (healthy)"</c>. Es decir:
 /// para las apps de hoy el veredicto es idéntico al anterior (sin regresión), y el endurecimiento
-/// aplica en cuanto una imagen declare healthcheck. Que las imágenes no lo declaren es un gap de
-/// configuración, no de esta regla: <c>TemplateServiceView</c> no tiene campo de healthcheck y
-/// <c>RunSpec.Healthcheck</c> se envía en <c>null</c> (ver gap en la OT-006).
+/// aplica en cuanto la imagen declare healthcheck o la Instance tenga uno configurado, que viaja en
+/// <c>RunSpec.Healthcheck</c> según <see cref="ReadinessRules.Assign"/> (<c>gh#51</c>).
 /// </para>
 /// </summary>
 public static class ContainerHealthRules
@@ -144,6 +148,7 @@ public static class ContainerHealthRules
         }
 
         var blockers = new List<string>();
+        var onlyStarting = true;
         foreach (var name in containerNames)
         {
             var container = Find(name, containers);
@@ -152,12 +157,13 @@ public static class ContainerHealthRules
             {
                 continue;
             }
+            onlyStarting &= state == ContainerHealthState.Starting;
             blockers.Add(container is null
                 ? $"{name}: no aparece en el runtime ({state})"
                 : $"{name}: {state} (estado del runtime: '{container.Status}')");
         }
 
-        return new RolloutHealthVerdict(blockers.Count == 0, blockers);
+        return new RolloutHealthVerdict(blockers.Count == 0, blockers, blockers.Count > 0 && onlyStarting);
     }
 
     private static ContainerInfo? Find(string containerName, IReadOnlyList<ContainerInfo> containers)

@@ -1,5 +1,6 @@
 using System.Globalization;
 using Aethra.Modules.Deployments.Domain.Deployment;
+using Aethra.Modules.Deployments.Rollout;
 using Aethra.Shared.Contracts.Containers;
 using Aethra.Shared.Contracts.Deployments;
 using Aethra.Shared.Contracts.Projects;
@@ -25,7 +26,8 @@ namespace Aethra.Modules.Deployments.Infrastructure.Deployment;
 ///         contenedor previo para liberar el nombre estable, y arranca el nuevo en la red Docker
 ///         compartida (<c>_appNetwork</c>) con su puerto primario expuesto.</item>
 ///   <item><b>Healthcheck</b>: hace polling del estado del contenedor en el satélite hasta que
-///         queda <c>running</c>/<c>healthy</c> o se agota el tiempo.</item>
+///         pasa el healthcheck configurado en la Instance (o el de la imagen) o se agota el tiempo;
+///         si no hay ninguno, basta con que esté corriendo.</item>
 ///   <item><b>Swapping</b>: emite <see cref="DeploymentCompletedIntegrationEvent"/> al outbox; el
 ///         módulo Proxy crea/actualiza la Route YARP apuntando a
 ///         <c>http://{containerName}:{port}</c> dentro de la red compartida.</item>
@@ -57,9 +59,12 @@ public sealed class DeploymentOrchestrator(
     private readonly string _appNetwork =
         configuration["Deployments:AppNetwork"] is { Length: > 0 } n ? n : "aethra-net";
 
-    // Healthcheck post-arranque: cuántas veces consultamos el estado del contenedor y cada cuánto.
-    private const int HealthcheckMaxAttempts = 20;
+    // Healthcheck post-arranque: espera que se concede siempre y cadencia de consulta.
+    private static readonly TimeSpan HealthcheckMinimumWait = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan HealthcheckPollInterval = TimeSpan.FromSeconds(3);
+
+    /// <summary>Espera entre consultas de salud. Sustituible para que los tests no duerman.</summary>
+    internal Func<TimeSpan, CancellationToken, Task> Delay { get; init; } = Task.Delay;
 
     public async Task RunAsync(DeploymentId deploymentId, CancellationToken ct)
     {
@@ -143,16 +148,15 @@ public sealed class DeploymentOrchestrator(
 
             // === Healthcheck ===
             deployment.Transition(DeploymentStatus.Healthcheck, clock.UtcNow);
-            var healthy = await PollContainerHealthyAsync(deployment, instance, ct).ConfigureAwait(false);
+            var notReadyReason = await WaitUntilReadyAsync(deployment, instance, ct).ConfigureAwait(false);
             await db.SaveChangesAsync(ct).ConfigureAwait(false);
-            if (!healthy)
+            if (notReadyReason is not null)
             {
                 // El contenedor nuevo no quedó sano: lo retiramos y, si había uno previo, lo
                 // restauramos (rollback) para no dejar la app caída.
                 await TryRemoveContainerAsync(instance.TargetVmId, instance.ContainerName, ct)
                     .ConfigureAwait(false);
-                FailAndPersist(deployment, "healthcheck_failed",
-                    "El contenedor no alcanzó estado 'running'/'healthy' dentro del tiempo de espera.");
+                FailAndPersist(deployment, "healthcheck_failed", notReadyReason);
                 if (!string.IsNullOrWhiteSpace(deployment.OldImageRef)
                     && !string.IsNullOrWhiteSpace(deployment.OldContainerId))
                 {
@@ -247,7 +251,7 @@ public sealed class DeploymentOrchestrator(
             Ports: BuildPortBindings(instance),
             Volumes: [],
             Command: null,
-            Healthcheck: null,
+            Healthcheck: ReadinessRules.Normalize(instance.Healthcheck),
             NetworkName: _appNetwork,
             RestartPolicy: "unless-stopped");
 
@@ -325,51 +329,44 @@ public sealed class DeploymentOrchestrator(
         }
     }
 
-    private async Task<bool> PollContainerHealthyAsync(Domain.Deployment.Deployment deployment,
+    /// <summary>Espera el veredicto de salud del contenedor. Devuelve <c>null</c> si quedó listo, o el motivo.</summary>
+    private async Task<string?> WaitUntilReadyAsync(Domain.Deployment.Deployment deployment,
         InstanceForDeployView instance, CancellationToken ct)
     {
-        for (var attempt = 1; attempt <= HealthcheckMaxAttempts; attempt++)
+        var configured = ReadinessRules.Normalize(instance.Healthcheck);
+        var window = ReadinessRules.WindowFor([configured], HealthcheckMinimumWait);
+        deployment.AppendLog(DeploymentLogLevel.Info, "healthcheck",
+            $"Esperando a que {instance.ContainerName} quede listo (máximo {window.Limit.TotalSeconds:0} s); "
+            + (configured is null
+                ? "sin healthcheck configurado en la instancia, solo cuenta el que declare la imagen."
+                : "ejecuta el healthcheck configurado en la instancia."),
+            clock.UtcNow);
+
+        RolloutHealthVerdict verdict;
+        try
         {
-            ContainerInfo? container;
-            try
-            {
-                var containers = await satelliteClient
-                    .SendListContainersAsync(instance.TargetVmId, ct).ConfigureAwait(false);
-                container = containers.FirstOrDefault(c =>
-                    string.Equals(c.Name, instance.ContainerName, StringComparison.Ordinal));
-            }
-            catch (SatelliteNotConnectedException)
-            {
-                deployment.AppendLog(DeploymentLogLevel.Error, "healthcheck",
-                    "Satélite desconectado durante el healthcheck.", clock.UtcNow);
-                return false;
-            }
-
-            var status = container?.Status ?? string.Empty;
-            // Docker reporta "Up X" para corriendo; "(healthy)"/"(unhealthy)" si la imagen declara
-            // HEALTHCHECK. Exited/Restarting => no sano (crash-loop o salida temprana).
-            if (status.Contains("unhealthy", StringComparison.OrdinalIgnoreCase)
-                || status.StartsWith("Exited", StringComparison.OrdinalIgnoreCase)
-                || status.Contains("Restarting", StringComparison.OrdinalIgnoreCase))
-            {
-                deployment.AppendLog(DeploymentLogLevel.Warn, "healthcheck",
-                    $"Intento {attempt}/{HealthcheckMaxAttempts}: estado '{status}'.", clock.UtcNow);
-            }
-            else if (status.StartsWith("Up", StringComparison.OrdinalIgnoreCase)
-                || status.Contains("healthy", StringComparison.OrdinalIgnoreCase)
-                || status.Contains("running", StringComparison.OrdinalIgnoreCase))
-            {
-                deployment.AppendLog(DeploymentLogLevel.Info, "healthcheck",
-                    $"Contenedor sano tras {attempt} intento(s): '{status}'.", clock.UtcNow);
-                return true;
-            }
-
-            await Task.Delay(HealthcheckPollInterval, ct).ConfigureAwait(false);
+            verdict = await ReadinessGate.WaitAsync(
+                [instance.ContainerName], window, HealthcheckPollInterval,
+                token => satelliteClient.SendListContainersAsync(instance.TargetVmId, token),
+                Delay, ct).ConfigureAwait(false);
+        }
+        catch (SatelliteNotConnectedException)
+        {
+            const string disconnected = "Satélite desconectado durante el healthcheck.";
+            deployment.AppendLog(DeploymentLogLevel.Error, "healthcheck", disconnected, clock.UtcNow);
+            return disconnected;
         }
 
-        deployment.AppendLog(DeploymentLogLevel.Error, "healthcheck",
-            $"El contenedor no quedó sano tras {HealthcheckMaxAttempts} intentos.", clock.UtcNow);
-        return false;
+        if (verdict.AllHealthy)
+        {
+            deployment.AppendLog(DeploymentLogLevel.Info, "healthcheck",
+                $"{instance.ContainerName} listo para recibir tráfico.", clock.UtcNow);
+            return null;
+        }
+        var reason = "El contenedor no quedó listo dentro del tiempo de espera: "
+            + string.Join("; ", verdict.Blockers);
+        deployment.AppendLog(DeploymentLogLevel.Error, "healthcheck", reason, clock.UtcNow);
+        return reason;
     }
 
     private async Task DoRollbackAsync(Domain.Deployment.Deployment deployment,
@@ -390,7 +387,7 @@ public sealed class DeploymentOrchestrator(
                         Ports: BuildPortBindings(instance),
                         Volumes: [],
                         Command: null,
-                        Healthcheck: null,
+                        Healthcheck: ReadinessRules.Normalize(instance.Healthcheck),
                         NetworkName: _appNetwork,
                         RestartPolicy: "unless-stopped"),
                     pullFrom: null,
