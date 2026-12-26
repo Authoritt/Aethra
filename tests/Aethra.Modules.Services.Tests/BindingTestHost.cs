@@ -246,7 +246,7 @@ internal sealed class FixedAdminCodec(AdminCredentials admin) : IAdminCredential
 public sealed class ServicesPostgreSqlFixture : IAsyncLifetime
 {
     private readonly PostgreSqlContainer? _container = ContainerRuntime.UnavailableReason is null
-        ? new PostgreSqlBuilder().WithImage("postgres:18").Build()
+        ? new PostgreSqlBuilder().WithImage("postgres:18").WithTmpfsMount("/var/lib/postgresql").Build()
         : null;
 
     /// <summary>El mismo contenedor hace también de servicio gestionado en las pruebas con Postgres real.</summary>
