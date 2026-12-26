@@ -6,8 +6,6 @@ using Aethra.Shared.Contracts.Authentication;
 using Aethra.Shared.Kernel.Time;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Http;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -20,9 +18,8 @@ public sealed class AethraApiKeyAuthOptions : AuthenticationSchemeOptions { }
 /// determinístico en la BD, y emite un <see cref="ClaimsPrincipal"/> con un claim
 /// por scope. Si la key está revocada o expirada, devuelve Fail.
 ///
-/// El <c>LastUsedAt</c> se actualiza en una operación fire-and-forget que crea su
-/// propio scope para no bloquear la request — si la BD está lenta, la auth no se
-/// degrada. Si la actualización falla, se loguea sin propagar.
+/// El uso se anota en memoria (<see cref="ApiKeyUsageRecorder"/>) y lo persiste por lotes
+/// <c>ApiKeyUsageFlushWorker</c>: autenticar no escribe en la BD ni lanza tareas sueltas (#90).
 /// </summary>
 public sealed class AethraApiKeyAuthHandler(
     IOptionsMonitor<AethraApiKeyAuthOptions> options,
@@ -31,7 +28,7 @@ public sealed class AethraApiKeyAuthHandler(
     IApiKeyHasher hasher,
     IApiKeyRepository repository,
     IClock clock,
-    IServiceScopeFactory scopeFactory)
+    ApiKeyUsageRecorder usage)
     : AuthenticationHandler<AethraApiKeyAuthOptions>(options, loggerFactory, encoder)
 {
     protected override async Task<AuthenticateResult> HandleAuthenticateAsync()
@@ -75,10 +72,7 @@ public sealed class AethraApiKeyAuthHandler(
 
         var identity = new ClaimsIdentity(BuildClaims(apiKey), Scheme.Name);
 
-        // Fire-and-forget: actualizar LastUsedAt fuera del hot path. Crea su propio scope
-        // porque el DbContext es scoped al request actual y puede haber sido despuesto antes
-        // de que la tarea termine.
-        _ = MarkUsedAsync(apiKey.Id, now);
+        usage.Record(apiKey.Id, now);
 
         return AuthenticateResult.Success(new AuthenticationTicket(
             new ClaimsPrincipal(identity), Scheme.Name));
@@ -109,30 +103,6 @@ public sealed class AethraApiKeyAuthHandler(
         foreach (var scope in apiKey.Scopes)
         {
             yield return new Claim(ApiKeyAuthSchemes.ScopeClaim, scope);
-        }
-    }
-
-    private async Task MarkUsedAsync(ApiKeyId id, DateTimeOffset now)
-    {
-        try
-        {
-            using var scope = scopeFactory.CreateScope();
-            var db = scope.ServiceProvider.GetRequiredService<IdentityDbContext>();
-            var tracked = await db.ApiKeys
-                .FirstOrDefaultAsync(k => k.Id == id, CancellationToken.None)
-                .ConfigureAwait(false);
-            if (tracked is null)
-            {
-                return;
-            }
-            tracked.MarkUsed(now);
-            await db.SaveChangesAsync(CancellationToken.None).ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            // No propagamos: la auth ya tuvo éxito; perder un MarkUsed solo afecta
-            // a la columna last_used_at.
-            Logger.LogWarning(ex, "No se pudo actualizar LastUsedAt para API key {Id}", id);
         }
     }
 }

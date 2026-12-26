@@ -36,6 +36,8 @@ public static class IdentityModule
 
         services.AddSingleton<IApiKeyHasher, ApiKeyHasher>();
         services.AddScoped<IApiKeyRepository, EfApiKeyRepository>();
+        services.AddSingleton<IdAuth.ApiKeyUsageRecorder>();
+        services.AddHostedService<IdAuth.ApiKeyUsageFlushWorker>();
 
         // F11.1: codec de password + repos + store EF + seeder bootstrap.
         services.AddSingleton<IUserPasswordCodec, DataProtectionUserPasswordCodec>();
