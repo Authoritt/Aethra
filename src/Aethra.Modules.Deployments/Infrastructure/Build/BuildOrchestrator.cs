@@ -101,7 +101,7 @@ public sealed class BuildOrchestrator(
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                FailAndPersist(build, "clone_failed",
+                FailAndPersist(build, CloneErrorCode(ex),
                     $"No se pudo clonar/empaquetar el repositorio: {ex.Message}",
                     totalStopwatch.ElapsedMilliseconds);
                 await PersistAndPublishFailureAsync(build, ct).ConfigureAwait(false);
@@ -300,6 +300,10 @@ public sealed class BuildOrchestrator(
 
         return satelliteRegistry.ConnectedVmIds.Order(StringComparer.Ordinal).FirstOrDefault();
     }
+
+    /// <summary>Separa "rote la credencial" del resto de fallos de clone/empaquetado (#135).</summary>
+    internal static string CloneErrorCode(Exception ex)
+        => ex is GitAuthenticationException ? "clone_auth_failed" : "clone_failed";
 
     private void FailAndPersist(Domain.Build.Build build, string code, string message,
         long? durationMs = null)

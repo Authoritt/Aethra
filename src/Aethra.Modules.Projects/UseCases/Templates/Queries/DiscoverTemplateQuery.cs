@@ -19,8 +19,9 @@ namespace Aethra.Modules.Projects.UseCases.Templates.Queries;
 /// </summary>
 /// <param name="GitRepoUrl">URL del repo a inspeccionar (HTTPS o SSH). Las URLs HTTP(S) con
 /// credenciales en el user-info (<c>https://user:token@host/repo</c>) están SOPORTADAS a propósito
-/// (#61): se usan tal cual para clonar, y toda salida —logs, errores devueltos, stderr de git— pasa
-/// por <see cref="Aethra.Shared.Kernel.Security.GitUrlRedactor"/>. Para repos privados es preferible
+/// (#61): la credencial se separa de la URL y se pasa a git por entorno, nunca en argv
+/// (<see cref="Aethra.Shared.Kernel.Security.GitHttpAuthentication"/>, #135), y toda salida —logs,
+/// errores devueltos, stderr de git— pasa por <see cref="Aethra.Shared.Kernel.Security.GitUrlRedactor"/>. Para repos privados es preferible
 /// la credencial de integración en vez de incrustarla en la URL.</param>
 /// <param name="Branch">Branch a clonar; null/empty para usar el default del repo.</param>
 public sealed record DiscoverTemplateQuery(string GitRepoUrl, string? Branch)
@@ -107,13 +108,21 @@ internal sealed partial class DiscoverTemplateHandler(
             // Sustituir la entrada del usuario por otra sin avisar convierte un error detectable en
             // uno silencioso.
             var hasBranch = !string.IsNullOrWhiteSpace(request.Branch);
+            var (cloneUrl, authEnv) = GitHttpAuthentication.Prepare(request.GitRepoUrl);
             string[] cloneArgs = hasBranch
-                ? [..NoRedirects, "clone", "--depth", "1", "--branch", request.Branch!.Trim(), "--single-branch", request.GitRepoUrl, workDir]
-                : [..NoRedirects, "clone", "--depth", "1", request.GitRepoUrl, workDir];
+                ? [..NoRedirects, "clone", "--depth", "1", "--branch", request.Branch!.Trim(), "--single-branch", cloneUrl, workDir]
+                : [..NoRedirects, "clone", "--depth", "1", cloneUrl, workDir];
 
-            var clone = await RunGitAsync(cloneArgs, cancellationToken).ConfigureAwait(false);
+            var clone = await RunGitAsync(cloneArgs, authEnv, cancellationToken).ConfigureAwait(false);
             if (clone.ExitCode != 0)
             {
+                // Antes que "rama no encontrada": sin acceso al repo no se sabe nada de sus ramas.
+                if (GitHttpAuthentication.IsAuthenticationFailure(clone.StdErr))
+                {
+                    return Error.Validation("template.discover_auth_failed",
+                        "El servidor git rechazó la credencial, o el repositorio exige una (401/403). Revísela o "
+                        + $"rótela. Detalle: {GitUrlRedactor.Redact(Trim(clone.StdErr))}");
+                }
                 return hasBranch
                     ? Error.Validation("template.branch_not_found",
                         $"No se pudo clonar la rama '{request.Branch!.Trim()}' del repo: {GitUrlRedactor.Redact(Trim(clone.StdErr))}. "
@@ -311,7 +320,7 @@ internal sealed partial class DiscoverTemplateHandler(
     // -------------------------------------------------------------------------
 
     private static async Task<(int ExitCode, string StdOut, string StdErr)> RunGitAsync(
-        string[] args, CancellationToken ct)
+        string[] args, IReadOnlyDictionary<string, string>? environment, CancellationToken ct)
     {
         var psi = new ProcessStartInfo("git")
         {
@@ -322,6 +331,14 @@ internal sealed partial class DiscoverTemplateHandler(
         };
         foreach (var a in args) { psi.ArgumentList.Add(a); }
         psi.Environment["GIT_TERMINAL_PROMPT"] = "0";
+        // Tras un 401 git consulta al credential helper; el de Windows (GCM) abriría un diálogo y colgaría.
+        psi.Environment["GCM_INTERACTIVE"] = "never";
+        // El stderr se clasifica por texto (GitHttpAuthentication): que no dependa del idioma del host.
+        psi.Environment["LC_ALL"] = "C";
+        foreach (var (k, v) in environment ?? new Dictionary<string, string>())
+        {
+            psi.Environment[k] = v;
+        }
 
         using var proc = new Process { StartInfo = psi };
         var stdout = new StringBuilder();

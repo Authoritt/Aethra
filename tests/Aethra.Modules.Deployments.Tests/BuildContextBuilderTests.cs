@@ -1,8 +1,11 @@
-using Aethra.Modules.Deployments.Infrastructure.Build;
-using System.Text;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Formats.Tar;
 using System.IO.Compression;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using Aethra.Modules.Deployments.Infrastructure.Build;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
@@ -181,83 +184,6 @@ public sealed class BuildContextBuilderTests
     // ---------- Issue #81: Git access token kept out of argv and config ----------
 
     [Fact]
-    public void BuildGitAuthEnvironment_injects_scoped_authorization_header_for_https()
-    {
-        var env = BuildContextBuilder.BuildGitAuthEnvironment("https://github.com/acme/private-repo.git", "ghp_secret_123");
-
-        env.Should().NotBeNull();
-        env!["GIT_CONFIG_COUNT"].Should().Be("1");
-        env["GIT_CONFIG_KEY_0"].Should().Be("http.https://github.com/.extraHeader");
-        env["GIT_CONFIG_VALUE_0"].Should().StartWith("Authorization: Basic ");
-
-        var b64 = env["GIT_CONFIG_VALUE_0"]["Authorization: Basic ".Length..];
-        var decoded = Encoding.UTF8.GetString(Convert.FromBase64String(b64));
-        decoded.Should().Be("x-access-token:ghp_secret_123");
-    }
-
-    [Fact]
-    public void BuildGitAuthEnvironment_preserves_custom_port_in_authority_prefix()
-    {
-        var env = BuildContextBuilder.BuildGitAuthEnvironment("https://gitlab.example.com:8443/acme/app.git", "token456");
-
-        env.Should().NotBeNull();
-        env!["GIT_CONFIG_KEY_0"].Should().Be("http.https://gitlab.example.com:8443/.extraHeader");
-    }
-
-    [Theory]
-    [InlineData(null)]
-    [InlineData("")]
-    [InlineData("   ")]
-    public void BuildGitAuthEnvironment_returns_null_when_token_is_missing(string? token)
-    {
-        BuildContextBuilder.BuildGitAuthEnvironment("https://github.com/acme/app.git", token)
-            .Should().BeNull();
-    }
-
-    [Theory]
-    [InlineData("git@github.com:acme/app.git")]
-    [InlineData("ssh://git@github.com/acme/app.git")]
-    [InlineData("file:///tmp/repo.git")]
-    [InlineData("http://github.com/acme/app.git")]
-    public void BuildGitAuthEnvironment_returns_null_for_non_https_urls(string url)
-    {
-        BuildContextBuilder.BuildGitAuthEnvironment(url, "token123")
-            .Should().BeNull();
-    }
-
-    [Fact]
-    public void BuildGitAuthEnvironment_appends_to_inherited_git_config_count()
-    {
-        var existingEnv = new Dictionary<string, string>
-        {
-            ["GIT_CONFIG_COUNT"] = "2",
-            ["GIT_CONFIG_KEY_0"] = "http.sslVerify",
-            ["GIT_CONFIG_VALUE_0"] = "false",
-            ["GIT_CONFIG_KEY_1"] = "user.name",
-            ["GIT_CONFIG_VALUE_1"] = "ci-runner"
-        };
-
-        var env = BuildContextBuilder.BuildGitAuthEnvironment(
-            "https://github.com/acme/private-repo.git",
-            "ghp_token_abc",
-            existingEnv);
-
-        env.Should().NotBeNull();
-        env!["GIT_CONFIG_COUNT"].Should().Be("3");
-        env["GIT_CONFIG_KEY_2"].Should().Be("http.https://github.com/.extraHeader");
-        env["GIT_CONFIG_VALUE_2"].Should().StartWith("Authorization: Basic ");
-        env.ContainsKey("GIT_CONFIG_KEY_0").Should().BeFalse();
-        env.ContainsKey("GIT_CONFIG_KEY_1").Should().BeFalse();
-    }
-
-    [Fact]
-    public void BuildGitAuthEnvironment_returns_null_when_url_already_has_credentials()
-    {
-        BuildContextBuilder.BuildGitAuthEnvironment("https://user:pass@github.com/acme/app.git", "token123")
-            .Should().BeNull();
-    }
-
-    [Fact]
     public async Task BuildAsync_with_access_token_does_not_expose_token_in_process_arguments()
     {
         const string secretToken = "ghp_super_secret_pat_987654321";
@@ -305,7 +231,7 @@ public sealed class BuildContextBuilderTests
         // Inspeccionamos la invocación del clone
         var clonePsi = capturedStartInfos.First(p => p.ArgumentList.Contains("clone"));
         clonePsi.ArgumentList.Should().Contain(repoUrl);
-        clonePsi.Environment["GIT_CONFIG_COUNT"].Should().Be("1");
+        clonePsi.Environment["GIT_CONFIG_COUNT"].Should().Be("2");
         clonePsi.Environment["GIT_CONFIG_KEY_0"].Should().Be("http.https://github.com/.extraHeader");
         clonePsi.Environment["GIT_CONFIG_VALUE_0"].Should().Contain(
             Convert.ToBase64String(Encoding.UTF8.GetBytes($"x-access-token:{secretToken}")));
@@ -359,7 +285,7 @@ public sealed class BuildContextBuilderTests
         {
             arg.Should().NotContain(secretToken);
         }
-        fetchPsi.Environment["GIT_CONFIG_COUNT"].Should().Be("1");
+        fetchPsi.Environment["GIT_CONFIG_COUNT"].Should().Be("2");
         fetchPsi.Environment["GIT_CONFIG_KEY_0"].Should().Be("http.https://github.com/.extraHeader");
     }
 
@@ -411,10 +337,105 @@ public sealed class BuildContextBuilderTests
                 arg.Should().NotContain(dummyToken);
             }
             psi.Arguments.Should().NotContain(dummyToken);
-            // Repos locales (file://): BuildGitAuthEnvironment devuelve null, no se inyecta GIT_CONFIG_*
+            // Repos locales (file://): no hay autenticación HTTP, no se inyecta GIT_CONFIG_*
             psi.Environment.ContainsKey("GIT_CONFIG_KEY_0").Should().BeFalse();
             psi.Environment.ContainsKey("GIT_CONFIG_VALUE_0").Should().BeFalse();
         }
+    }
+
+    // ---------- Issue #135: credencial incrustada en la URL y fallo de autenticación ----------
+
+    [Fact]
+    public async Task BuildAsync_with_credentials_in_the_url_keeps_them_out_of_argv()
+    {
+        var captured = new List<ProcessStartInfo>();
+        var builder = new BuildContextBuilder(NullLogger<BuildContextBuilder>.Instance, (psi, _) =>
+        {
+            captured.Add(psi);
+            // El primer clone falla para recorrer también el reintento y el fetch.
+            return Task.FromResult(captured.Count == 1 ? (128, "", "fatal: Remote branch x not found") : (0, "abc1234", ""));
+        });
+
+        await builder.BuildAsync("https://bob:s3cr3t%40x@git.example.com/acme/app.git", "x", null, "", null,
+            CancellationToken.None);
+
+        captured.SelectMany(p => p.ArgumentList).Should().NotContain(a => a.Contains("s3cr3t") || a.Contains("bob"));
+        var network = captured.Where(p => p.ArgumentList[0] is "clone" or "fetch").ToList();
+        network.Should().HaveCount(3);
+        network.Should().OnlyContain(p => p.Environment.Values.Contains(
+            "Authorization: Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes("bob:s3cr3t@x"))));
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized)]
+    [InlineData(HttpStatusCode.Forbidden)]
+    public async Task Real_git_sends_the_url_credential_and_a_rejection_is_reported_as_authentication(HttpStatusCode status)
+    {
+        using var server = new RejectingGitServer(status);
+
+        var act = () => Builder().BuildAsync(
+            $"http://bob:s3cr3t@127.0.0.1:{server.Port}/acme/app.git", "main", null, "", null, CancellationToken.None);
+
+        var ex = (await act.Should().ThrowAsync<GitAuthenticationException>()).Which;
+        ex.Message.Should().NotContain("s3cr3t");
+        BuildOrchestrator.CloneErrorCode(ex).Should().Be("clone_auth_failed");
+        server.Authorizations.Should().NotBeEmpty().And.OnlyContain(
+            a => a == "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes("bob:s3cr3t")));
+    }
+
+    [Fact]
+    public async Task Real_git_missing_repository_stays_a_generic_clone_failure()
+    {
+        using var server = new RejectingGitServer(HttpStatusCode.NotFound);
+
+        var act = () => Builder().BuildAsync(
+            $"http://127.0.0.1:{server.Port}/acme/app.git", "main", null, "", null, CancellationToken.None);
+
+        var ex = (await act.Should().ThrowAsync<InvalidOperationException>()).Which;
+        ex.Should().NotBeOfType<GitAuthenticationException>();
+        BuildOrchestrator.CloneErrorCode(ex).Should().Be("clone_failed");
+    }
+
+    /// <summary>Servidor HTTP local que responde siempre el mismo estado y anota la cabecera recibida.</summary>
+    private sealed class RejectingGitServer : IDisposable
+    {
+        private readonly HttpListener _listener = new();
+
+        public RejectingGitServer(HttpStatusCode status)
+        {
+            using (var probe = new TcpListener(IPAddress.Loopback, 0))
+            {
+                probe.Start();
+                Port = ((IPEndPoint)probe.LocalEndpoint).Port;
+            }
+            _listener.Prefixes.Add($"http://127.0.0.1:{Port}/");
+            _listener.Start();
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    while (true)
+                    {
+                        var ctx = await _listener.GetContextAsync();
+                        Authorizations.Enqueue(ctx.Request.Headers["Authorization"]);
+                        ctx.Response.StatusCode = (int)status;
+                        if (status == HttpStatusCode.Unauthorized)
+                        {
+                            ctx.Response.AddHeader("WWW-Authenticate", "Basic realm=\"git\"");
+                        }
+                        ctx.Response.Close();
+                    }
+                }
+                catch (Exception ex) when (ex is HttpListenerException or ObjectDisposedException)
+                {
+                    // Fin de la prueba.
+                }
+            });
+        }
+
+        public int Port { get; }
+        public ConcurrentQueue<string?> Authorizations { get; } = new();
+        public void Dispose() => ((IDisposable)_listener).Dispose();
     }
 
     private static BuildContextBuilder Builder() => new(NullLogger<BuildContextBuilder>.Instance);

@@ -9,7 +9,7 @@ namespace Aethra.Modules.Deployments.Domain.Build;
 /// State machine explícita: las transiciones inválidas lanzan <see cref="InvalidOperationException"/>.
 /// Los logs son entidades hijas append-only con sequence monotónico (ver <see cref="BuildLogEntry"/>).
 ///
-/// Convención de errores: <see cref="ErrorCode"/> es un slug estable (<c>clone_failed</c>,
+/// Convención de errores: <see cref="ErrorCode"/> es un slug estable (<c>clone_failed</c>, <c>clone_auth_failed</c>,
 /// <c>build_failed</c>, <c>push_failed</c>) consumible por la UI sin parsear el mensaje libre.
 /// <see cref="FailedAtStage"/> registra el estado donde se rompió la state machine para que la
 /// UI pueda mostrar "Falló en fase Building" sin acoplar la presentación a la enumeración.
