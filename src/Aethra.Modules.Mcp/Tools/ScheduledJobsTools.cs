@@ -31,7 +31,8 @@ public sealed class ScheduledJobsTools(IMediator mediator, IMcpCallerContext cal
     [McpServerTool(Name = "aethra_create_scheduled_job", Destructive = false, Idempotent = false, OpenWorld = false)]
     [Description("Crea un scheduled job que se ejecuta dentro del contenedor del Managed Service según cron expression. " +
         "Cron formato 5 campos: 'minute hour day month dayOfWeek' (ej. '0 2 * * *' = todos los días a las 02:00)."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]"
+        + McpEvidence.DescribeCommandResult)]
     public async Task<object> CreateAsync(
         [Description("ID del Managed Service (formato 'svc_...').")] string serviceId,
         [Description("Nombre human-readable del job.")] string name,
@@ -54,7 +55,7 @@ public sealed class ScheduledJobsTools(IMediator mediator, IMcpCallerContext cal
         {
             return McpResponses.FromError(result.Error);
         }
-        return McpResponses.OkWithNextActions(
+        return McpResponses.CommandResult(
             data: result.Value,
             nextActions:
             [
@@ -67,7 +68,8 @@ public sealed class ScheduledJobsTools(IMediator mediator, IMcpCallerContext cal
 
     [McpServerTool(Name = "aethra_trigger_scheduled_job", Destructive = false, Idempotent = false, OpenWorld = true)]
     [Description("Dispara un scheduled job AHORA (out of schedule). Útil para correr migrations on-demand. " +
-        "Devuelve run_id que puede consultarse con aethra_list_scheduled_job_runs.")]
+        "Devuelve run_id que puede consultarse con aethra_list_scheduled_job_runs."
+        + McpEvidence.DescribeCommandResult)]
     public async Task<object> TriggerAsync(
         [Description("ID del scheduled job (formato 'sch_...').")] string jobId,
         [Description("Si true, NO ejecuta — devuelve plan.")] bool dryRun,
@@ -88,7 +90,7 @@ public sealed class ScheduledJobsTools(IMediator mediator, IMcpCallerContext cal
         {
             return McpResponses.FromError(result.Error);
         }
-        return McpResponses.OkWithNextActions(
+        return McpResponses.CommandResult(
             data: new { job_id = jobId, run_id = result.Value },
             nextActions:
             [
@@ -119,7 +121,8 @@ public sealed class ScheduledJobsTools(IMediator mediator, IMcpCallerContext cal
     [Description("Actualiza (patch) un scheduled job: sólo cambia los campos provistos; los omitidos quedan igual. "
         + "Permite pausar/reanudar (enabled), cambiar el cron, el comando, timezone, concurrencia y timeout. "
         + "Devuelve el job actualizado."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]"
+        + McpEvidence.DescribeCommandResult)]
     public async Task<object> UpdateJobAsync(
         [Description("ID del scheduled job (formato 'sch_...').")] string jobId,
         [Description("Nuevo nombre display. Omitir/null = no cambiar.")] string? name,
@@ -139,12 +142,13 @@ public sealed class ScheduledJobsTools(IMediator mediator, IMcpCallerContext cal
         var cmd = new UpdateScheduledJobCommand(
             jobId, name, description, command, cronExpression, timeZone, maxConcurrent, timeoutSeconds, enabled);
         var result = await mediator.Send(cmd, ct).ConfigureAwait(false);
-        return result.IsSuccess ? McpResponses.Ok(result.Value) : McpResponses.FromError(result.Error);
+        return result.IsSuccess ? McpResponses.CommandResult(result.Value) : McpResponses.FromError(result.Error);
     }
 
     [McpServerTool(Name = "aethra_delete_scheduled_job", Destructive = true, Idempotent = true, OpenWorld = false)]
     [Description("Elimina un scheduled job: deja de ejecutarse en su cron. El historial de runs ya registrado "
-        + "(consultable con aethra_list_scheduled_job_runs) no se altera. Usá dry_run=true primero para confirmar.")]
+        + "(consultable con aethra_list_scheduled_job_runs) no se altera. Usá dry_run=true primero para confirmar."
+        + McpEvidence.DescribeReceipt)]
     public async Task<object> DeleteJobAsync(
         [Description("ID del scheduled job (formato 'sch_...').")] string jobId,
         [Description("Si true, NO borra — devuelve el plan.")] bool dryRun,
@@ -162,7 +166,7 @@ public sealed class ScheduledJobsTools(IMediator mediator, IMcpCallerContext cal
         }
         var result = await mediator.Send(new DeleteScheduledJobCommand(jobId), ct).ConfigureAwait(false);
         return result.IsSuccess
-            ? McpResponses.Ok(new { job_id = jobId, deleted = true })
+            ? McpResponses.Receipt(new { job_id = jobId, deleted = true })
             : McpResponses.FromError(result.Error);
     }
 }

@@ -1,3 +1,4 @@
+using Aethra.Modules.Mcp.Tools;
 using Aethra.Shared.Kernel.Errors;
 
 namespace Aethra.Modules.Mcp.Security;
@@ -34,7 +35,11 @@ internal static class McpResponses
         message: $"La tool '{toolName}' aún no está implementada. Planeada para {plannedIn}.",
         type: "failure");
 
-    /// <summary>Éxito uniforme: <c>{ ok: true, data }</c>.</summary>
+    /// <summary>
+    /// Éxito de una tool de SOLO LECTURA: <c>{ ok: true, data }</c>. Una tool que muta no puede usarlo:
+    /// declara qué prueba su respuesta con <see cref="Receipt"/>, <see cref="CommandResult"/> o
+    /// <see cref="McpWriteBack"/>. Lo vigila <c>McpEvidenceTests</c> (issue #27).
+    /// </summary>
     public static object Ok(object data) => new { ok = true, data };
 
     /// <summary>
@@ -44,7 +49,33 @@ internal static class McpResponses
     /// </summary>
     public sealed record NextAction(string Tool, string Why, object? SuggestedArgs);
 
-    /// <summary>Éxito con sugerencias de siguientes pasos para el agente IA.</summary>
+    /// <summary>
+    /// Acuse: el comando terminó sin error y nada más. Solo lleva el objeto al que se dirigió y el
+    /// nombre de la acción; nunca los valores pedidos, que parecerían el estado resultante.
+    /// </summary>
+    public static object Receipt(object data, IReadOnlyList<NextAction>? nextActions = null)
+        => ConEvidencia(McpEvidence.Receipt, data, nextActions);
+
+    /// <summary>
+    /// Valores que devolvió el propio comando (la entidad que guardó, el id que generó). No hubo una
+    /// lectura posterior: una escritura concurrente pudo cambiarlos después.
+    /// </summary>
+    public static object CommandResult(object? data, IReadOnlyList<NextAction>? nextActions = null)
+        => ConEvidencia(McpEvidence.CommandResult, data, nextActions);
+
+    /// <summary>
+    /// Estado releído después de escribir. Solo lo llama <see cref="McpWriteBack"/>, que es quien hace
+    /// la relectura: invocarlo a mano sería afirmar algo que nadie comprobó.
+    /// </summary>
+    public static object Persisted(object data, IReadOnlyList<NextAction>? nextActions = null)
+        => ConEvidencia(McpEvidence.Persisted, data, nextActions);
+
+    private static object ConEvidencia(string evidence, object? data, IReadOnlyList<NextAction>? nextActions)
+        => nextActions is null
+            ? new { ok = true, evidence, data }
+            : new { ok = true, evidence, data, next_actions = nextActions };
+
+    /// <summary>Éxito de solo lectura con sugerencias de siguientes pasos para el agente IA.</summary>
     public static object OkWithNextActions(object data, IReadOnlyList<NextAction> nextActions) => new
     {
         ok = true,

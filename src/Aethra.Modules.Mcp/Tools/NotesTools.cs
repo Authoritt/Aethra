@@ -18,7 +18,8 @@ public sealed class NotesTools(IMediator mediator, IMcpCallerContext caller)
 
     [McpServerTool(Name = "aethra_add_note", Destructive = false, Idempotent = false, OpenWorld = false)]
     [Description("Crea una Note markdown asociada a un scope (Project/Template/Client/Instance). Opcionalmente upserts pinned-facts en el mismo scope."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]"
+        + McpEvidence.DescribeCommandResult)]
     public async Task<object> AddNoteAsync(
         [Description("Scope: 'Project', 'Template', 'Client' o 'Instance'.")] string scopeType,
         [Description("ID del scope.")] string scopeId,
@@ -64,7 +65,7 @@ public sealed class NotesTools(IMediator mediator, IMcpCallerContext caller)
             }
         }
 
-        return McpResponses.Ok(new
+        return McpResponses.CommandResult(new
         {
             note = noteResult.Value,
             pinned_facts = facts,
@@ -74,7 +75,8 @@ public sealed class NotesTools(IMediator mediator, IMcpCallerContext caller)
     [McpServerTool(Name = "aethra_update_note", Destructive = false, Idempotent = true, OpenWorld = false)]
     [Description("Actualiza (patch) el título y/o el cuerpo markdown de una nota. Sólo cambia los campos provistos; "
         + "los omitidos quedan igual. Devuelve el detalle de la nota. No toca los pinned facts del scope."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]"
+        + McpEvidence.DescribeCommandResult)]
     public async Task<object> UpdateNoteAsync(
         [Description("ID de la nota (lo devuelve aethra_add_note).")] string noteId,
         [Description("Nuevo título. Omitir/null = no cambiar.")] string? title,
@@ -86,12 +88,13 @@ public sealed class NotesTools(IMediator mediator, IMcpCallerContext caller)
             return McpResponses.InsufficientScope(McpScopes.NotesWrite);
         }
         var result = await mediator.Send(new UpdateNoteCommand(noteId, title, markdown), ct).ConfigureAwait(false);
-        return result.IsSuccess ? McpResponses.Ok(result.Value) : McpResponses.FromError(result.Error);
+        return result.IsSuccess ? McpResponses.CommandResult(result.Value) : McpResponses.FromError(result.Error);
     }
 
     [McpServerTool(Name = "aethra_delete_note", Destructive = true, Idempotent = true, OpenWorld = false)]
     [Description("Elimina una nota. NO afecta los pinned facts del scope (esos se gestionan aparte). "
-        + "Usá dry_run=true primero para confirmar.")]
+        + "Usá dry_run=true primero para confirmar."
+        + McpEvidence.DescribeReceipt)]
     public async Task<object> DeleteNoteAsync(
         [Description("ID de la nota (lo devuelve aethra_add_note).")] string noteId,
         [Description("Si true, NO borra — devuelve el plan.")] bool dryRun,
@@ -109,7 +112,7 @@ public sealed class NotesTools(IMediator mediator, IMcpCallerContext caller)
         }
         var result = await mediator.Send(new DeleteNoteCommand(noteId), ct).ConfigureAwait(false);
         return result.IsSuccess
-            ? McpResponses.Ok(new { note_id = noteId, deleted = true })
+            ? McpResponses.Receipt(new { note_id = noteId, deleted = true })
             : McpResponses.FromError(result.Error);
     }
 }

@@ -29,7 +29,8 @@ public sealed class IdentityTools(
 {
     [McpServerTool(Name = "aethra_create_user", Destructive = false, Idempotent = false, OpenWorld = false)]
     [Description("Crea un user con un set inicial de roles. El password se hashea con Argon2 + DataProtection. " +
-        "Devuelve {id,email,roles}. Ejemplo: email='ops@empresa.com', password='change-me-1234', role_slugs=['operator'].")]
+        "Devuelve {id,email,roles}. Ejemplo: email='ops@empresa.com', password='change-me-1234', role_slugs=['operator']."
+        + McpEvidence.DescribeCommandResult)]
     public async Task<object> CreateUserAsync(
         [Description("Email único del user. Se normaliza a lowercase.")] string email,
         [Description("Password inicial (>=8 chars). El user puede cambiarlo después.")] string password,
@@ -60,7 +61,7 @@ public sealed class IdentityTools(
         {
             return McpResponses.FromError(result.Error);
         }
-        return McpResponses.OkWithNextActions(
+        return McpResponses.CommandResult(
             result.Value,
             nextActions:
             [
@@ -85,7 +86,8 @@ public sealed class IdentityTools(
 
     [McpServerTool(Name = "aethra_assign_role", Destructive = false, Idempotent = true, OpenWorld = false)]
     [Description("Agrega un rol al user (sin remover los demás). Internamente lee el set actual de roles, " +
-        "agrega el slug nuevo y hace replace via UpdateUserCommand. Idempotente: si el user ya lo tiene, no falla.")]
+        "agrega el slug nuevo y hace replace via UpdateUserCommand. Idempotente: si el user ya lo tiene, no falla."
+        + McpEvidence.DescribePersisted)]
     public async Task<object> AssignRoleAsync(
         [Description("ID del user (formato 'usr_...').")] string userId,
         [Description("Slug del rol a agregar (ej. 'admin', 'operator', 'viewer' o un custom).")] string roleSlug,
@@ -133,20 +135,30 @@ public sealed class IdentityTools(
         {
             return McpResponses.FromError(result.Error);
         }
-        return McpResponses.OkWithNextActions(
-            data: new { user_id = userId, role_slug = normalizedNew, total_roles = newSlugs.Count },
+        return await McpWriteBack.ConfirmarAsync(
+            c => McpWriteBack.BuscarAsync(mediator.Send(new ListUsersQuery(), c), u => u.Id == userId),
+            u => new
+            {
+                user_id = u.Id,
+                roles = u.Roles.Select(r => r.Slug).ToList(),
+                total_roles = u.Roles.Count,
+                state_confirmed = true,
+            },
+            ("user_id", userId),
+            ct,
             nextActions:
             [
                 new McpResponses.NextAction(
                     Tool: "aethra_list_users",
                     Why: "Confirmá el set de roles final del user.",
                     SuggestedArgs: null),
-            ]);
+            ]).ConfigureAwait(false);
     }
 
     [McpServerTool(Name = "aethra_revoke_user", Destructive = true, Idempotent = true, OpenWorld = false)]
     [Description("Soft-delete: marca el user como inactivo (IsActive=false). El login lo rechaza. " +
-        "Las referencias históricas (notes, audit) se preservan. Falla si es el último admin activo.")]
+        "Las referencias históricas (notes, audit) se preservan. Falla si es el último admin activo."
+        + McpEvidence.DescribePersisted)]
     public async Task<object> RevokeUserAsync(
         [Description("ID del user (formato 'usr_...').")] string userId,
         [Description("Si true, NO ejecuta — devuelve plan.")] bool dryRun,
@@ -167,19 +179,23 @@ public sealed class IdentityTools(
         {
             return McpResponses.FromError(result.Error);
         }
-        return McpResponses.OkWithNextActions(
-            data: new { user_id = userId, deactivated = true },
+        return await McpWriteBack.ConfirmarAsync(
+            c => McpWriteBack.BuscarAsync(mediator.Send(new ListUsersQuery(), c), u => u.Id == userId),
+            u => new { user_id = u.Id, is_active = u.IsActive, state_confirmed = true },
+            ("user_id", userId),
+            ct,
             nextActions:
             [
                 new McpResponses.NextAction(
                     Tool: "aethra_list_users",
                     Why: "Verificá que el user aparece como IsActive=false.",
                     SuggestedArgs: null),
-            ]);
+            ]).ConfigureAwait(false);
     }
 
     [McpServerTool(Name = "aethra_revoke_user_sessions", Destructive = true, Idempotent = true, OpenWorld = false)]
-    [Description("Invalida todas las sesiones activas (cookies) de un usuario rotando su security stamp.")]
+    [Description("Invalida todas las sesiones activas (cookies) de un usuario rotando su security stamp."
+        + McpEvidence.DescribeReceipt)]
     public async Task<object> RevokeUserSessionsAsync(
         [Description("ID del user (formato 'usr_...').")] string userId,
         [Description("Si true, NO ejecuta — devuelve plan.")] bool dryRun,
@@ -202,7 +218,7 @@ public sealed class IdentityTools(
         {
             return McpResponses.FromError(result.Error);
         }
-        return McpResponses.OkWithNextActions(
+        return McpResponses.Receipt(
             data: new { user_id = userId, sessions_revoked = true },
             nextActions:
             [
@@ -227,7 +243,8 @@ public sealed class IdentityTools(
 
     [McpServerTool(Name = "aethra_create_custom_role", Destructive = false, Idempotent = false, OpenWorld = false)]
     [Description("Crea un rol custom con un set arbitrario de scopes. Los slugs system ('admin','operator','viewer') " +
-        "están reservados. Ejemplo: slug='deploy-bot', scopes=['deployments:trigger','context:read'].")]
+        "están reservados. Ejemplo: slug='deploy-bot', scopes=['deployments:trigger','context:read']."
+        + McpEvidence.DescribeCommandResult)]
     public async Task<object> CreateCustomRoleAsync(
         [Description("Slug único (lowercase, a-z 0-9 -), max 64.")] string slug,
         [Description("Nombre display (ej. 'Deploy Bot').")] string displayName,
@@ -252,7 +269,7 @@ public sealed class IdentityTools(
         {
             return McpResponses.FromError(result.Error);
         }
-        return McpResponses.OkWithNextActions(
+        return McpResponses.CommandResult(
             data: result.Value,
             nextActions:
             [
