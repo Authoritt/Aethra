@@ -28,6 +28,7 @@ import type {
   ContainerListSnapshot,
   ContainerStat,
   VmContainersDto,
+  VmContainersSnapshotStatus,
 } from "@/lib/types";
 
 interface Props {
@@ -43,8 +44,10 @@ interface Props {
  */
 export default function VmContainers({ vmId, initial }: Props) {
   const [containers, setContainers] = useState<ContainerStat[]>(
-    initial.containers,
+    initial.containers ?? [],
   );
+  const [snapshotStatus, setSnapshotStatus] =
+    useState<VmContainersSnapshotStatus>(initial.snapshotStatus);
   const [updatedAt, setUpdatedAt] = useState<string | null>(initial.timestamp);
   const [live, setLive] = useState(false);
   const connectionRef = useRef<HubConnection | null>(null);
@@ -64,6 +67,7 @@ export default function VmContainers({ vmId, initial }: Props) {
       (incomingVmId: string, snapshot: ContainerListSnapshot) => {
         if (incomingVmId !== vmId) return;
         setContainers(sortContainers(snapshot.containers ?? []));
+        setSnapshotStatus("ok");
         setUpdatedAt(snapshot.timestamp);
       },
     );
@@ -107,11 +111,14 @@ export default function VmContainers({ vmId, initial }: Props) {
     api<VmContainersDto>(`/api/metrics/vms/${vmId}/containers`)
       .then((data) => {
         setContainers(sortContainers(data.containers ?? []));
+        setSnapshotStatus(data.snapshotStatus);
         setUpdatedAt(data.timestamp);
       })
       .catch(() => {});
 
   const sorted = useMemo(() => sortContainers(containers), [containers]);
+  const unknown =
+    snapshotStatus === "corrupt" || snapshotStatus === "unavailable";
   const runningCount = sorted.filter((c) => isRunning(c.state)).length;
 
   return (
@@ -122,7 +129,9 @@ export default function VmContainers({ vmId, initial }: Props) {
         </h2>
         <div className="flex items-center gap-2">
           <span className="text-xs text-muted-foreground">
-            {sorted.length} en total · {runningCount} corriendo
+            {unknown
+              ? "Estado desconocido"
+              : `${sorted.length} en total · ${runningCount} corriendo`}
           </span>
           <LiveBadge live={live} updatedAt={updatedAt} />
           <button
@@ -144,9 +153,14 @@ export default function VmContainers({ vmId, initial }: Props) {
           </span>
         </CardHeader>
         <CardContent>
-          {sorted.length === 0 ? (
-            <div className="flex h-32 items-center justify-center text-sm text-muted-foreground">
-              Sin datos de contenedores todavía (esperando al satélite…).
+          {unknown || sorted.length === 0 ? (
+            <div
+              className={cn(
+                "flex h-32 items-center justify-center text-sm",
+                unknown ? "text-destructive" : "text-muted-foreground",
+              )}
+            >
+              {emptyMessage(snapshotStatus)}
             </div>
           ) : (
             <Table>
@@ -259,6 +273,19 @@ function LiveBadge({
       {label}
     </span>
   );
+}
+
+function emptyMessage(status: VmContainersSnapshotStatus): string {
+  switch (status) {
+    case "corrupt":
+      return "El último snapshot de contenedores es ilegible: no se sabe qué corre en esta VM.";
+    case "unavailable":
+      return "No se pudieron consultar los contenedores: no se sabe qué corre en esta VM.";
+    case "no_data":
+      return "Sin datos de contenedores todavía (esperando al satélite…).";
+    default:
+      return "Esta VM no tiene contenedores.";
+  }
 }
 
 function isRunning(state: string): boolean {

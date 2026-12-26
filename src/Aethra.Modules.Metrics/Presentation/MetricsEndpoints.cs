@@ -43,7 +43,9 @@ public static class MetricsEndpoints
         .RequireAuthorization(ScopeRead)
         .WithName("GetVmContainers")
         .WithDescription("Último snapshot de contenedores de una VM: TODOS los del host (Aethra o no) "
-            + "con stats de uso (CPU/mem/red/disco) para los que corren. Para el panel de contenedores.");
+            + "con stats de uso (CPU/mem/red/disco) para los que corren. Para el panel de contenedores. "
+            + "snapshotStatus: 'ok' (la lista es real, también si está vacía), 'no_data' (el satélite aún no "
+            + "reportó) o 'corrupt' (snapshot ilegible: containers es null y el estado es DESCONOCIDO).");
 
         group.MapGet("/database", async (int? top, IMediator mediator, CancellationToken ct) =>
         {
