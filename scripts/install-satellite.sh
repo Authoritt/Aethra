@@ -12,7 +12,8 @@
 #   --central-url <url>      URL pública del central Aethra (requerido).
 #   --token <plaintext>      Token de satélite emitido por POST /api/vms (requerido).
 #   --runtime <docker|podman> Runtime de contenedores que usará el satélite. Default docker.
-#   --install-runtime         Instala el runtime si no está presente (apt-get o dnf).
+#   --install-runtime         Instala el runtime si no está presente (apt-get o dnf). Sin este flag,
+#                             la instalación aborta si el runtime falta.
 #
 # Idempotente: si /opt/aethra-satellite ya existe, lo reescribe. Si systemd ya tiene el
 # servicio, lo reinicia. NO borra credenciales viejas.
@@ -78,28 +79,46 @@ echo "    central:  $CENTRAL_URL"
 echo "    arch:     $ARCH -> $BINARCH"
 echo "    runtime:  $RUNTIME (install=$INSTALL_RUNTIME)"
 
-# Instalar container runtime si flag y falta
-if [[ "$INSTALL_RUNTIME" == "1" ]]; then
-  if ! command -v "$RUNTIME" >/dev/null 2>&1; then
-    echo "==> $RUNTIME no encontrado. Instalando..."
-    if command -v apt-get >/dev/null 2>&1; then
-      PKG="$RUNTIME"
-      if [[ "$RUNTIME" == "docker" ]]; then
-        PKG="docker.io"
-      fi
-      sudo apt-get update
-      sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "$PKG"
-    elif command -v dnf >/dev/null 2>&1; then
-      sudo dnf install -y "$RUNTIME"
-    else
-      echo "No detecto apt-get ni dnf. Instala $RUNTIME manualmente y volvé a correr." >&2
-      exit 1
+# El runtime es una precondición: sin él, el satélite conectaría con el central pero no podría
+# ejecutar ningún contenedor. Se comprueba antes de instalar nada.
+if ! command -v "$RUNTIME" >/dev/null 2>&1; then
+  if [[ "$INSTALL_RUNTIME" != "1" ]]; then
+    echo "runtime_missing: $RUNTIME no está instalado. Instálalo, o vuelve a correr con --install-runtime." >&2
+    exit 1
+  fi
+  echo "==> $RUNTIME no encontrado. Instalando..."
+  if command -v apt-get >/dev/null 2>&1; then
+    PKG="$RUNTIME"
+    if [[ "$RUNTIME" == "docker" ]]; then
+      PKG="docker.io"
     fi
-    sudo systemctl enable --now "$RUNTIME"
+    sudo apt-get update
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "$PKG"
+  elif command -v dnf >/dev/null 2>&1; then
+    sudo dnf install -y "$RUNTIME"
   else
-    echo "==> $RUNTIME ya está instalado, skip."
+    echo "No detecto apt-get ni dnf. Instala $RUNTIME manualmente y volvé a correr." >&2
+    exit 1
+  fi
+  sudo systemctl enable --now "$RUNTIME"
+  hash -r
+  if ! command -v "$RUNTIME" >/dev/null 2>&1; then
+    echo "runtime_install_failed: el ejecutable $RUNTIME sigue sin aparecer tras instalarlo." >&2
+    exit 1
   fi
 fi
+
+# Que el ejecutable exista no basta: tiene que responder como root, que es como corre el satélite.
+if [[ "$RUNTIME" == "podman" ]]; then
+  RUNTIME_CHECK=(podman info --format '{{.Version.Version}}')
+else
+  RUNTIME_CHECK=(docker version --format '{{.Server.Version}}')
+fi
+if ! RUNTIME_VERSION="$(sudo timeout 30 "${RUNTIME_CHECK[@]}")"; then
+  echo "runtime_unusable: $RUNTIME está instalado pero no responde. Revisa: sudo $RUNTIME info" >&2
+  exit 1
+fi
+echo "==> $RUNTIME operativo, versión $RUNTIME_VERSION"
 
 # Descargar binario
 DOWNLOAD_URL="${CENTRAL_URL%/}/api/satellite/binary?arch=${BINARCH}"

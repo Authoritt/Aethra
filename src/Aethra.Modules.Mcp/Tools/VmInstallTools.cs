@@ -38,7 +38,7 @@ public sealed class VmInstallTools(IMediator mediator, IMcpCallerContext caller)
         [property: Description("Método de auth: 'key' (PEM private key) o 'password'.")] string AuthMethod,
         [property: Description("WARNING SECRETO: el PEM key o la password literal. Se transmite por MCP. " +
             "Considere obtener el script manual con aethra_get_install_script en su lugar.")] string KeyOrPassword,
-        [property: Description("Si true, instala docker/podman en la VM (apt-get / yum). Default false.")] bool? InstallContainerRuntime,
+        [property: Description("Si true, instala docker/podman en la VM (apt-get / dnf) cuando falta. Default false: si el runtime falta, la instalación falla con runtime_missing.")] bool? InstallContainerRuntime,
         [property: Description("Container runtime: 'docker' o 'podman'. Default 'docker'.")] string? ContainerRuntime,
         [property: Description("Huella SHA256 esperada de la clave de host SSH (ej. 'SHA256:...' o base64). Requerida para aprovisionar salvo que la VM ya tenga una huella de confianza almacenada.")] string? ExpectedHostKeyFingerprint = null);
 
