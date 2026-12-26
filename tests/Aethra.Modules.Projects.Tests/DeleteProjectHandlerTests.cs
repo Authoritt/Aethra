@@ -14,8 +14,8 @@ using Xunit;
 
 namespace Aethra.Modules.Projects.Tests;
 
-public sealed class DeleteProjectHandlerTests(ProjectsDbFixture fixture)
-    : IClassFixture<ProjectsDbFixture>
+[Collection(ProjectsPostgreSqlCollection.Name)]
+public sealed class DeleteProjectHandlerTests(ProjectsPostgreSqlFixture fixture)
 {
     private static readonly DateTimeOffset Now = new(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
 

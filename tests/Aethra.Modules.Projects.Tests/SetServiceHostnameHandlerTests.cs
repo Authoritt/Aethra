@@ -23,8 +23,8 @@ namespace Aethra.Modules.Projects.Tests;
 /// <c>api</c>/<c>org</c>/<c>admin</c> en <c>pruebas-*.inonetickets.lat</c> (un nivel, dentro del
 /// certificado Universal) en vez de <c>api.pruebas.inonetickets.lat</c>.
 /// </summary>
-public sealed class SetServiceHostnameHandlerTests(ProjectsDbFixture fixture)
-    : IClassFixture<ProjectsDbFixture>
+[Collection(ProjectsPostgreSqlCollection.Name)]
+public sealed class SetServiceHostnameHandlerTests(ProjectsPostgreSqlFixture fixture)
 {
     private static readonly DateTimeOffset Now = new(2026, 10, 4, 12, 0, 0, TimeSpan.Zero);
 
