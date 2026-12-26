@@ -4,6 +4,7 @@ using Aethra.Modules.Cloudflare.Application.Mapping;
 using Aethra.Modules.Cloudflare.Domain;
 using Aethra.Modules.Cloudflare.Infrastructure;
 using Aethra.Modules.Cloudflare.Infrastructure.Cloudflare;
+using Aethra.Modules.Cloudflare.Infrastructure.Sync;
 using Aethra.Shared.Infrastructure.Cqrs;
 using Aethra.Shared.Kernel.Errors;
 using Aethra.Shared.Kernel.Results;
@@ -15,7 +16,8 @@ namespace Aethra.Modules.Cloudflare.UseCases.Zones.Commands;
 /// <summary>
 /// Sincroniza el estado de la zona y la lista de DNS records contra Cloudflare. Hace
 /// upsert por <c>external_record_id</c>: crea registros nuevos, actualiza los existentes y
-/// elimina los locales que ya no estan en Cloudflare.
+/// elimina los locales que ya no estan en Cloudflare. Los records con una operacion pendiente no se
+/// pisan (los termina el reconciliador), salvo una creacion interrumpida que ya aparece en Cloudflare.
 /// </summary>
 public sealed record SyncZoneCommand(string ZoneId) : ICommand<CloudflareZoneDetailDto>;
 
@@ -72,6 +74,10 @@ internal sealed class SyncZoneHandler(
             .Where(r => !string.IsNullOrEmpty(r.ExternalRecordId))
             .ToDictionary(r => r.ExternalRecordId!, StringComparer.OrdinalIgnoreCase);
 
+        var interruptedCreates = local
+            .Where(r => r.PendingOperation == DnsSyncOperation.Create && string.IsNullOrEmpty(r.ExternalRecordId))
+            .ToList();
+
         var seenExternal = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var r in remote)
         {
@@ -84,8 +90,20 @@ internal sealed class SyncZoneHandler(
             seenExternal.Add(r.Id);
             if (localByExternal.TryGetValue(r.Id, out var existing))
             {
+                if (existing.PendingOperation is not null)
+                {
+                    continue;
+                }
                 existing.UpdateContent(r.Content, r.Ttl, r.Proxied, r.Comment, now);
                 existing.MarkSynced(r.Id, now);
+            }
+            else if (interruptedCreates.Find(p => DnsRecordSynchronizer.IsSameRecord(p, r)) is { } interrupted)
+            {
+                if (!interrupted.IsSyncInFlight(now))
+                {
+                    interrupted.UpdateContent(null, r.Ttl, r.Proxied, r.Comment, now);
+                    interrupted.MarkSynced(r.Id, now);
+                }
             }
             else
             {
@@ -96,13 +114,24 @@ internal sealed class SyncZoneHandler(
         }
 
         // Cualquier record local cuyo external_id ya no esta en Cloudflare ha sido removido alla.
-        foreach (var orphan in local.Where(r => r.ExternalRecordId is not null && !seenExternal.Contains(r.ExternalRecordId)))
+        foreach (var orphan in local.Where(r => r.PendingOperation is null
+            && r.ExternalRecordId is not null
+            && !seenExternal.Contains(r.ExternalRecordId)))
         {
             orphan.MarkRemoved();
             db.DnsRecords.Remove(orphan);
         }
 
-        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return Error.Conflict(
+                "cloudflare.sync_conflict",
+                "Otro proceso cambio un DNS record de la zona durante la sincronizacion. Vuelve a intentarlo.");
+        }
 
         var refreshed = await db.DnsRecords
             .AsNoTracking()

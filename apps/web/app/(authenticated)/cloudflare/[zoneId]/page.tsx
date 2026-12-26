@@ -143,6 +143,11 @@ export default async function ZoneDetailPage({
                       proxied: t("proxied_badge"),
                       dns_only: t("dns_only_badge"),
                     }}
+                    syncLabel={
+                      r.syncStatus === "synced"
+                        ? null
+                        : t(`sync_${r.syncStatus}_${r.pendingOperation ?? "create"}`)
+                    }
                   />
                 ))}
               </TableBody>
@@ -158,10 +163,12 @@ function RecordRow({
   zoneId,
   record,
   labels,
+  syncLabel,
 }: {
   zoneId: string;
   record: DnsRecordDto;
   labels: { ttl_auto: string; proxied: string; dns_only: string };
+  syncLabel: string | null;
 }) {
   return (
     <TableRow>
@@ -170,7 +177,18 @@ function RecordRow({
           {record.type}
         </Badge>
       </TableCell>
-      <TableCell className="font-mono text-xs">{record.name}</TableCell>
+      <TableCell className="font-mono text-xs">
+        {record.name}
+        {syncLabel && (
+          <Badge
+            variant={record.syncStatus === "failed" ? "destructive" : "warning"}
+            className="ml-2 font-sans"
+            title={record.lastError ?? undefined}
+          >
+            {syncLabel}
+          </Badge>
+        )}
+      </TableCell>
       <TableCell
         className="max-w-[24rem] truncate font-mono text-xs text-muted-foreground"
         title={record.content}

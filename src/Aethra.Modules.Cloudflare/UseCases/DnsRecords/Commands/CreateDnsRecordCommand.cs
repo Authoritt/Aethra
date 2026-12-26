@@ -1,9 +1,9 @@
-using System.Globalization;
 using Aethra.Modules.Cloudflare.Application.Dtos;
 using Aethra.Modules.Cloudflare.Application.Mapping;
 using Aethra.Modules.Cloudflare.Domain;
 using Aethra.Modules.Cloudflare.Infrastructure;
 using Aethra.Modules.Cloudflare.Infrastructure.Cloudflare;
+using Aethra.Modules.Cloudflare.Infrastructure.Sync;
 using Aethra.Shared.Infrastructure.Cqrs;
 using Aethra.Shared.Kernel.Errors;
 using Aethra.Shared.Kernel.Results;
@@ -14,7 +14,8 @@ using Microsoft.EntityFrameworkCore;
 namespace Aethra.Modules.Cloudflare.UseCases.DnsRecords.Commands;
 
 /// <summary>
-/// Crea un DNS record en Cloudflare y persiste la copia local con el id externo.
+/// Guarda el record como pendiente, lo crea en Cloudflare y confirma la copia local con el id externo.
+/// Repetir una creación interrumpida la retoma: nunca crea un duplicado.
 /// </summary>
 public sealed record CreateDnsRecordCommand(
     string ZoneId,
@@ -49,7 +50,7 @@ public sealed class CreateDnsRecordValidator : AbstractValidator<CreateDnsRecord
 
 internal sealed class CreateDnsRecordHandler(
     CloudflareDbContext db,
-    ICloudflareApiClient api,
+    DnsRecordSynchronizer synchronizer,
     ICloudflareTokenCodec codec,
     IClock clock) : ICommandHandler<CreateDnsRecordCommand, DnsRecordDto>
 {
@@ -94,31 +95,38 @@ internal sealed class CreateDnsRecordHandler(
             return Error.Validation("cloudflare.invalid_record", ex.Message);
         }
 
-        string externalId;
-        try
+        var interrupted = (await db.DnsRecords
+                .Where(r => r.ZoneId == zoneId && r.Name == record.Name && r.Type == type && r.PendingOperation != null)
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false))
+            .FirstOrDefault(r => string.Equals(r.Content, record.Content, StringComparison.OrdinalIgnoreCase));
+        if (interrupted is not null)
         {
-            externalId = await api.CreateDnsRecordAsync(
-                zone.ZoneId,
-                apiToken,
-                new CreateDnsRecordRequest(
-                    record.Type.ToString(),
-                    record.Name,
-                    record.Content,
-                    record.Ttl,
-                    record.Proxied,
-                    record.Comment),
-                cancellationToken).ConfigureAwait(false);
+            if (interrupted.PendingOperation != DnsSyncOperation.Create || interrupted.IsSyncInFlight(now))
+            {
+                return DnsRecordSynchronizer.InProgress(interrupted);
+            }
+            record = interrupted;
+            record.UpdateContent(null, request.Ttl, request.Proxied, request.Comment, now);
         }
-        catch (CloudflareApiException ex)
+        else
         {
-            return Error.Failure(
-                "cloudflare.api_error",
-                string.Create(CultureInfo.InvariantCulture, $"Cloudflare rechazo crear el record (code {ex.Code}): {ex.Message}"));
+            db.DnsRecords.Add(record);
         }
 
-        record.MarkSynced(externalId, now);
-        db.DnsRecords.Add(record);
-        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-        return CloudflareMappers.ToDto(record);
+        var reserved = await synchronizer
+            .ReserveAsync(record, DnsSyncOperation.Create, cancellationToken)
+            .ConfigureAwait(false);
+        if (reserved.IsFailure)
+        {
+            return reserved.Error;
+        }
+
+        // Retomada: su petición anterior pudo aplicarse, así que un rechazo no autoriza a olvidarla.
+        var synced = await synchronizer
+            .ApplyAsync(zone, apiToken, record, interrupted is not null,
+                interrupted is null ? () => db.DnsRecords.Remove(record) : null)
+            .ConfigureAwait(false);
+        return synced.IsSuccess ? CloudflareMappers.ToDto(synced.Value) : synced.Error;
     }
 }

@@ -271,7 +271,8 @@ public static class CloudflareEndpoints
                     "cloudflare.hostname_record_conflict",
                     $"Ya existe un record {existing.Type} para '{hostname}'."));
             }
-            if (existing is null)
+            // Una operación pendiente no es un hostname asegurado: se retoma con el mismo comando.
+            if (existing is null || existing.PendingOperation == "create")
             {
                 var created = await m.Send(new CreateDnsRecordCommand(
                     zone.Id, "CNAME", hostname, tunnelCname, 1, true,
@@ -281,7 +282,8 @@ public static class CloudflareEndpoints
 
             if (!string.Equals(existing.Content, tunnelCname, StringComparison.OrdinalIgnoreCase)
                 || existing.Ttl != 1
-                || !existing.Proxied)
+                || !existing.Proxied
+                || existing.PendingOperation is not null)
             {
                 var updated = await m.Send(new UpdateDnsRecordCommand(
                     existing.Id, tunnelCname, 1, true, existing.Comment), ct);

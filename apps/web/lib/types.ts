@@ -394,6 +394,9 @@ export interface DnsRecordDto {
   updatedAt: string;
   syncedAt: string | null;
   lastError: string | null;
+  /** If not "synced", the row shows what was requested, not what Cloudflare confirmed. */
+  syncStatus: "synced" | "pending" | "failed";
+  pendingOperation: "create" | "update" | "delete" | null;
 }
 
 export interface CloudflareZoneDetailDto {

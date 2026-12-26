@@ -92,7 +92,9 @@ public sealed class CloudflareTools(IMediator mediator, IMcpCallerContext caller
 
     [McpServerTool(Name = "aethra_list_dns_records", ReadOnly = true, OpenWorld = false)]
     [Description("Lista los DNS records que Aethra gestiona en una zona Cloudflare: id, tipo, nombre, contenido, "
-        + "ttl, proxied, comentario y estado de sync. Read-only. Útil para descubrir el id antes de "
+        + "ttl, proxied, comentario y estado de sync. sync_status=synced: confirmado por Cloudflare; pending: operación en "
+        + "curso; failed: Cloudflare no la confirmó y Aethra la reintenta sola (ver last_error). Si no es synced, los datos "
+        + "son lo pedido, no lo vigente. Read-only. Útil para descubrir el id antes de "
         + "aethra_update_dns_record / aethra_delete_dns_record.")]
     public async Task<object> ListDnsRecordsAsync(
         [Description("ID de la zona Cloudflare gestionada en Aethra.")] string zoneId,
@@ -258,7 +260,8 @@ public sealed class CloudflareTools(IMediator mediator, IMcpCallerContext caller
         }
 
         string dnsStatus;
-        if (existing is null)
+        // Una operación pendiente no es un hostname asegurado: se retoma con el mismo comando.
+        if (existing is null || existing.PendingOperation == "create")
         {
             var created = await mediator.Send(new CreateDnsRecordCommand(
                 zone.Id, "CNAME", normalizedHost, tunnelCname, 1, true,
@@ -271,7 +274,8 @@ public sealed class CloudflareTools(IMediator mediator, IMcpCallerContext caller
         }
         else if (!string.Equals(existing.Content, tunnelCname, StringComparison.OrdinalIgnoreCase)
             || existing.Ttl != 1
-            || !existing.Proxied)
+            || !existing.Proxied
+            || existing.PendingOperation is not null)
         {
             var updated = await mediator.Send(new UpdateDnsRecordCommand(
                 existing.Id, tunnelCname, 1, true, existing.Comment), ct).ConfigureAwait(false);

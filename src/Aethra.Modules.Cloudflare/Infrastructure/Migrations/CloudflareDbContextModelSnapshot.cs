@@ -96,14 +96,14 @@ namespace Aethra.Modules.Cloudflare.Infrastructure.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("TunnelId")
-                        .IsUnique()
-                        .HasDatabaseName("ux_tunnels_external_tunnel_id");
-
                     b.HasIndex("TargetVmId")
                         .IsUnique()
                         .HasDatabaseName("ux_tunnels_direct_target_vm_id")
                         .HasFilter("mode = 'direct'");
+
+                    b.HasIndex("TunnelId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_tunnels_external_tunnel_id");
 
                     b.ToTable("tunnels", "cloudflare");
                 });
@@ -205,9 +205,31 @@ namespace Aethra.Modules.Cloudflare.Infrastructure.Migrations
                         .HasColumnType("character varying(255)")
                         .HasColumnName("name");
 
+                    b.Property<DateTimeOffset?>("NextSyncAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("next_sync_at");
+
+                    b.Property<string>("PendingOperation")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("pending_operation");
+
                     b.Property<bool>("Proxied")
                         .HasColumnType("boolean")
                         .HasColumnName("proxied");
+
+                    b.Property<int>("SyncAttempts")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("sync_attempts");
+
+                    b.Property<int>("SyncVersion")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("sync_version");
 
                     b.Property<DateTimeOffset?>("SyncedAt")
                         .HasColumnType("timestamp with time zone")
@@ -237,6 +259,10 @@ namespace Aethra.Modules.Cloudflare.Infrastructure.Migrations
 
                     b.HasIndex("ExternalRecordId")
                         .HasDatabaseName("ix_dns_records_external_record_id");
+
+                    b.HasIndex("NextSyncAt")
+                        .HasDatabaseName("ix_dns_records_pending_sync")
+                        .HasFilter("pending_operation IS NOT NULL");
 
                     b.HasIndex("ZoneId")
                         .HasDatabaseName("ix_dns_records_zone_id");

@@ -59,6 +59,21 @@ internal sealed class DnsRecordConfiguration : IEntityTypeConfiguration<DnsRecor
         builder.Property(r => r.SyncedAt).HasColumnName("synced_at");
         builder.Property(r => r.LastError).HasColumnName("last_error").HasColumnType("text");
 
+        builder.Property(r => r.PendingOperation)
+            .HasColumnName("pending_operation")
+            .HasConversion<string>()
+            .HasMaxLength(16);
+        builder.Property(r => r.NextSyncAt).HasColumnName("next_sync_at");
+        builder.Property(r => r.SyncAttempts).HasColumnName("sync_attempts").HasDefaultValue(0).IsRequired();
+        builder.Property(r => r.SyncVersion)
+            .HasColumnName("sync_version")
+            .HasDefaultValue(0)
+            .IsRequired()
+            .IsConcurrencyToken();
+        builder.HasIndex(r => r.NextSyncAt)
+            .HasDatabaseName("ix_dns_records_pending_sync")
+            .HasFilter("pending_operation IS NOT NULL");
+
         builder.Ignore(r => r.DomainEvents);
     }
 

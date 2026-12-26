@@ -1,6 +1,7 @@
 using Aethra.Modules.Cloudflare.Infrastructure;
 using Aethra.Modules.Cloudflare.Infrastructure.Cloudflare;
 using Aethra.Modules.Cloudflare.Infrastructure.Lookups;
+using Aethra.Modules.Cloudflare.Infrastructure.Sync;
 using Aethra.Modules.Cloudflare.Presentation;
 using Aethra.Shared.Contracts.Vms;
 using Aethra.Shared.Infrastructure.Modules;
@@ -39,6 +40,9 @@ public static class CloudflareModule
 
         services.AddSingleton<ICloudflareTokenCodec, DataProtectionCloudflareTokenCodec>();
         services.AddScoped<IVmWorkloadLookup, EfCloudflareVmWorkloadLookup>();
+
+        services.AddScoped<DnsRecordSynchronizer>();
+        services.AddHostedService<DnsReconciliationWorker>();
 
         services.AddHttpClient<ICloudflareApiClient, HttpCloudflareApiClient>(http =>
         {
