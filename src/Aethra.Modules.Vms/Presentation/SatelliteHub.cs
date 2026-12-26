@@ -30,6 +30,8 @@ public sealed class SatelliteHub(
     ISatelliteRpcCallbacks rpcCallbacks,
     ILogger<SatelliteHub> logger) : Hub
 {
+    private static readonly TimeSpan DisconnectionTimeout = TimeSpan.FromSeconds(15);
+
     public override async Task OnConnectedAsync()
     {
         var vmId = ResolveVmId();
@@ -60,16 +62,31 @@ public sealed class SatelliteHub(
             // detecte rápidamente que el satélite ya no está disponible.
             registry.Unregister(vmId.Value.ToString()!, Context.ConnectionId);
 
-            var vm = await db.Vms.FindAsync([vmId], Context.ConnectionAborted);
-            if (vm is not null)
+            // Si sigue registrado es que el satélite ya volvió con otra conexión: este cierre tardío
+            // no puede marcar como caída a una VM que está conectada.
+            if (!registry.IsConnected(vmId.Value.ToString()!))
             {
-                vm.RecordDisconnected(exception?.Message, clock.UtcNow);
-                await db.SaveChangesAsync(Context.ConnectionAborted);
+                await RecordDisconnectionAsync(vmId.Value, exception);
             }
-            await integrationBus.PublishAsync(new SatelliteDisconnectedEvent(
-                vmId.ToString()!, exception?.Message ?? "client_closed"), Context.ConnectionAborted);
         }
         await base.OnDisconnectedAsync(exception);
+    }
+
+    private async Task RecordDisconnectionAsync(VmId vmId, Exception? exception)
+    {
+        // NO Context.ConnectionAborted: aquí SignalR ya lo canceló, y con él ni se guardaba el estado
+        // ni salía el evento. El límite evita que una BD colgada retenga el cierre para siempre.
+        using var timeout = new CancellationTokenSource(DisconnectionTimeout);
+        var vm = await db.Vms.FindAsync([vmId], timeout.Token);
+        // Ya dada por perdida por el vigilante de latidos: no se anuncia dos veces.
+        if (vm is null || vm.Status == VmStatus.Disconnected)
+        {
+            return;
+        }
+        vm.RecordDisconnected(exception?.Message, clock.UtcNow);
+        await db.SaveChangesAsync(timeout.Token);
+        await integrationBus.PublishAsync(new SatelliteDisconnectedEvent(
+            vmId.ToString(), exception?.Message ?? "client_closed"), timeout.Token);
     }
 
     public async Task Handshake(SatelliteHandshake info)
@@ -107,12 +124,34 @@ public sealed class SatelliteHub(
         var vm = await db.Vms.FindAsync([vmId], Context.ConnectionAborted);
         if (vm is not null)
         {
-            vm.RecordHeartbeat(clock.UtcNow);
+            var recovered = vm.RecordHeartbeat(clock.UtcNow);
             await db.SaveChangesAsync(Context.ConnectionAborted);
+            if (recovered)
+            {
+                await AnnounceRecoveryAsync(vm);
+            }
         }
         await integrationBus.PublishAsync(
             new VmMetricsReportedEvent(vmId.ToString()!, snapshot),
             Context.ConnectionAborted);
+    }
+
+    /// <summary>La VM volvió a latir por la misma conexión tras darla por perdida: vuelve a ser destino.</summary>
+    private async Task AnnounceRecoveryAsync(Vm vm)
+    {
+        var vmId = vm.Id.ToString();
+        if (!registry.IsConnected(vmId))
+        {
+            registry.Register(vmId, Context.ConnectionId);
+        }
+        logger.LogInformation("VM {VmId} volvió a latir y pasa a Connected", vmId);
+        await integrationBus.PublishAsync(new SatelliteConnectedEvent(
+            VmId: vmId,
+            Hostname: vm.Hostname ?? string.Empty,
+            KernelVersion: vm.KernelVersion ?? string.Empty,
+            CpuModel: vm.CpuModel ?? string.Empty,
+            CpuCores: vm.CpuCores ?? 0,
+            TotalMemoryBytes: vm.TotalMemoryBytes ?? 0), Context.ConnectionAborted);
     }
 
     public async Task ReportContainers(ContainerListSnapshot snapshot)
