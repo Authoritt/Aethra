@@ -205,6 +205,30 @@ public sealed class IdentitySeederPostgreSqlTests(PostgreSql18Fixture postgres)
         users.Should().HaveCount(1);
     }
 
+    [Fact]
+    public async Task Recovery_codes_backfill_is_skipped_with_a_warning_while_identity_migrations_are_pending()
+    {
+        // GH #134: con migraciones externas el proceso puede arrancar antes que el pipeline. En esta base ni
+        // siquiera existe identity.users, así que leer usuarios lanzaría.
+        var connStr = await CreateIsolatedDatabaseAsync();
+        await using var sp = BuildServiceProvider(connStr, AdminPassword);
+        var db = sp.GetRequiredService<IdentityDbContext>();
+        var codec = sp.GetRequiredService<ITotpSecretCodec>();
+        var logs = new List<TestLogRecord>();
+        using var provider = new TestLoggerProvider(logs);
+        var logger = provider.CreateLogger("Migrations");
+
+        (await RecoveryCodesHashBackfill.BackfillIfSchemaCurrentAsync(db, codec, logger)).Should().Be(0);
+        logs.Should().ContainSingle(l => l.LogLevel == LogLevel.Warning
+            && l.EventId.Id == RecoveryCodesHashBackfill.SkippedPendingMigrations.Id);
+
+        // Con el esquema al día ya no se omite.
+        await db.Database.MigrateAsync();
+        logs.Clear();
+        (await RecoveryCodesHashBackfill.BackfillIfSchemaCurrentAsync(db, codec, logger)).Should().Be(0);
+        logs.Should().NotContain(l => l.EventId.Id == RecoveryCodesHashBackfill.SkippedPendingMigrations.Id);
+    }
+
     private sealed record TestLogRecord(LogLevel LogLevel, EventId EventId, string Message, Exception? Exception);
 
     private sealed class TestLoggerProvider(List<TestLogRecord> logs) : ILoggerProvider

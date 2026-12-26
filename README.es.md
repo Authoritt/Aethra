@@ -169,6 +169,11 @@ puerto publicado, fija tambien `Panel__LocalPeers__0=<gateway del bridge>` (`doc
 limitador del login y mandar `CF-Connecting-IP` (esto ultimo se cambia con `Panel__TunnelPeers__N`). Los demas
 contenedores de la red no son de confianza.
 
+Desactivar TOTP y regenerar los recovery codes tienen limite por usuario (`Panel__TotpRateLimit__PermitLimit`, 5 por
+defecto, cada `Panel__TotpRateLimit__WindowSeconds`, 300 por defecto). Los recovery codes guardados en el formato
+reversible antiguo se convierten a hashes en cada arranque, aplique quien aplique las migraciones;
+`Aethra__RecoveryCodesBackfillOnStart=false` omite ese paso.
+
 El compose levanta cuatro contenedores: el central, el panel Next.js, Postgres y un registry local al
 que empuja el pipeline de build. El **satélite no está ahí a propósito** — va en cada máquina que
 quieras que Aethra administre, y se instala desde la UI cuando el central esté arriba.

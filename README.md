@@ -169,6 +169,11 @@ also set `Panel__LocalPeers__0=<bridge gateway>` (`docker network inspect <netwo
 only loopback and that exact address may use `Host: localhost`, skip the login limiter, and send `CF-Connecting-IP`
 (override the latter with `Panel__TunnelPeers__N`). Other containers on the network are not trusted.
 
+Turning off TOTP and regenerating recovery codes are rate limited per user (`Panel__TotpRateLimit__PermitLimit`,
+default 5, per `Panel__TotpRateLimit__WindowSeconds`, default 300). Recovery codes stored in the old reversible format
+are converted to one-way hashes at every boot, whoever applies the migrations; set
+`Aethra__RecoveryCodesBackfillOnStart=false` to skip that step.
+
 Compose brings up four containers: the central API, the Next.js panel, Postgres, and a local image
 registry the build pipeline pushes to. The **satellite is deliberately not one of them** — it belongs
 on each machine you want Aethra to manage, and you install it from the UI once the central is up.

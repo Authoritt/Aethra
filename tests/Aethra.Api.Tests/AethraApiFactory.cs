@@ -50,6 +50,7 @@ public class AethraApiFactory : WebApplicationFactory<Program>
         Environment.SetEnvironmentVariable("Panel__LoginRateLimit__PermitLimit", "3");
         Environment.SetEnvironmentVariable("Panel__LoginRateLimit__WindowSeconds", "600");
         Environment.SetEnvironmentVariable("Aethra__MonitorUrlBackfillOnStart", "false");
+        Environment.SetEnvironmentVariable("Aethra__RecoveryCodesBackfillOnStart", "false");
     }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)

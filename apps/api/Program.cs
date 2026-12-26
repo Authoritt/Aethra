@@ -235,6 +235,8 @@ builder.Services.AddAuthorization(opts =>
 builder.Services.AddAethraLoginRateLimiter(builder.Configuration);
 // GH-33 / B1: limitador para los endpoints de sondeo SSH.
 builder.Services.AddAethraSshProbeRateLimiter(builder.Configuration);
+// GH #134: limitador por usuario de los endpoints TOTP que verifican recovery codes (Argon2id).
+builder.Services.AddAethraTotpRateLimiter(builder.Configuration);
 
 // -----------------------------------------------------------------------------
 // SignalR: hub de satélite (entrada de métricas) + hub de dashboard (push al frontend).
@@ -298,6 +300,12 @@ app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Aethra.Cors")
 // lock transaccional. Por eso corre por defecto en cada arranque (default true). Entornos
 // o suites de pruebas sin base de datos (p. ej. AethraApiFactory) pueden omitirlo
 // configurando Aethra:MonitorUrlBackfillOnStart=false (o Aethra__MonitorUrlBackfillOnStart=false).
+//
+// Backfill de recovery codes TOTP (#134):
+// Mismo criterio: corre UNA vez por arranque con o sin migraciones en proceso (antes solo iba dentro de
+// ApplyPendingMigrationsAsync y un despliegue con pipeline externo nunca convertía los códigos legacy).
+// Se serializa con su propio advisory lock y se omite, con un warning, si Identity tiene migraciones
+// pendientes. Se desactiva con Aethra:RecoveryCodesBackfillOnStart=false.
 // -----------------------------------------------------------------------------
 var applyMigrations = app.Environment.IsDevelopment()
     || app.Configuration.GetValue("Aethra:ApplyMigrationsOnStart", false);
@@ -314,6 +322,11 @@ var applyMonitorBackfill = MigrationsBootstrap.ShouldApplyMonitorUrlBackfill(app
 if (applyMonitorBackfill)
 {
     await app.Services.ApplyMonitorUrlBackfillAsync();
+}
+
+if (MigrationsBootstrap.ShouldApplyRecoveryCodesBackfill(app.Configuration))
+{
+    await app.Services.ApplyRecoveryCodesBackfillAsync();
 }
 
 // Postura de autenticacion, declarada AL ARRANCAR y no cuando alguien entra.
