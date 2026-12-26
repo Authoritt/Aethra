@@ -2,6 +2,7 @@ using Aethra.Modules.Deployments.Domain.Build;
 using Aethra.Modules.Deployments.Domain.Deployment;
 using Aethra.Modules.Deployments.Infrastructure.Build;
 using Aethra.Modules.Deployments.Infrastructure.Deployment;
+using Aethra.Modules.Deployments.Infrastructure.Jobs;
 using Aethra.Shared.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -35,6 +36,9 @@ public sealed class DeploymentsDbContext(DbContextOptions<DeploymentsDbContext> 
     public DbSet<Domain.Deployment.Deployment> Deployments => Set<Domain.Deployment.Deployment>();
     public DbSet<DeploymentLogEntry> DeploymentLogs => Set<DeploymentLogEntry>();
 
+    /// <summary>Builds y deployments por ejecutar (#76).</summary>
+    public DbSet<PipelineJob> PipelineJobs => Set<PipelineJob>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
@@ -42,5 +46,6 @@ public sealed class DeploymentsDbContext(DbContextOptions<DeploymentsDbContext> 
         modelBuilder.ApplyConfiguration(new BuildLogEntryConfiguration());
         modelBuilder.ApplyConfiguration(new DeploymentConfiguration());
         modelBuilder.ApplyConfiguration(new DeploymentLogEntryConfiguration());
+        modelBuilder.ApplyConfiguration(new PipelineJobConfiguration());
     }
 }

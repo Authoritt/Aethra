@@ -101,6 +101,23 @@ public sealed class Build : AggregateRoot<BuildId>
     }
 
     /// <summary>
+    /// Vuelve a <see cref="BuildStatus.Queued"/> un build que quedó a medias porque el proceso que lo
+    /// ejecutaba se paró. Rehacerlo entero es seguro: el clone usa un directorio propio y la imagen se
+    /// etiqueta con el mismo commit.
+    /// </summary>
+    public void Restart(DateTimeOffset now)
+    {
+        if (Status.IsTerminal())
+        {
+            throw new InvalidOperationException($"No se puede reiniciar en estado {Status}.");
+        }
+        var from = Status;
+        Status = BuildStatus.Queued;
+        AppendLog(BuildLogLevel.Warn, "queued", $"Interrumpido en {from}: se vuelve a empezar", now);
+        Raise(new BuildStatusChangedDomainEvent(Id, from, BuildStatus.Queued));
+    }
+
+    /// <summary>
     /// Registra la referencia final de la imagen y la duración total del build (ms). Se llama
     /// justo antes de transicionar a <see cref="BuildStatus.Completed"/>.
     /// </summary>

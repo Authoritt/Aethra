@@ -100,7 +100,21 @@ public sealed class DeploymentOrchestrator(
             // nombre. Si existe, guardamos su id+imagen para poder restaurarlo en rollback (luego se
             // retira en Starting para liberar el nombre estable del contenedor nuevo).
             var previous = await TryFindExistingContainerAsync(instance, ct).ConfigureAwait(false);
-            if (previous is not null)
+
+            // #76: un intento anterior pudo morir a medias. Pasado Pending, lo capturado entonces es el
+            // contenedor previo de verdad; el que hay ahora puede ser el nuevo.
+            var resumed = deployment.Status != DeploymentStatus.Pending;
+            var alreadyRunning = resumed && IsSameContainer(previous?.Id, deployment.NewContainerId);
+            if (alreadyRunning)
+            {
+                deployment.AppendLog(DeploymentLogLevel.Warn, "starting",
+                    "Retomado tras una interrupción: el contenedor nuevo ya estaba creado.", clock.UtcNow);
+            }
+            else if (resumed)
+            {
+                deployment.Restart(clock.UtcNow);
+            }
+            else if (previous is not null)
             {
                 deployment.RecordOldContainer(previous.Id, previous.Image, clock.UtcNow);
                 deployment.AppendLog(DeploymentLogLevel.Info, "pending",
@@ -114,35 +128,53 @@ public sealed class DeploymentOrchestrator(
                     "Sin contenedor previo para este Instance (primer deploy).",
                     clock.UtcNow);
             }
-            await db.SaveChangesAsync(ct).ConfigureAwait(false);
-
-            // === Pulling ===
-            deployment.Transition(DeploymentStatus.Pulling, clock.UtcNow);
-            await TryPullImageAsync(deployment, instance, ct).ConfigureAwait(false);
-            await db.SaveChangesAsync(ct).ConfigureAwait(false);
-
-            // === Starting ===
-            deployment.Transition(DeploymentStatus.Starting, clock.UtcNow);
-
-            // Liberar el nombre estable del contenedor si había uno previo (redeploy). Mantener el
-            // mismo nombre permite que el proxy conserve su Route (http://{name}:{port}). Implica un
-            // breve downtime; si el nuevo no pasa healthcheck se re-levanta el previo (rollback).
-            if (!string.IsNullOrWhiteSpace(deployment.OldContainerId))
+            // Al retomar no se guarda hasta Starting: un Pending en la BD significa "sin tocar", y otra
+            // caída haría capturar el contenedor nuevo como si fuera el previo.
+            if (!resumed)
             {
-                await TryRemoveContainerAsync(instance.TargetVmId, instance.ContainerName, ct)
-                    .ConfigureAwait(false);
-                deployment.AppendLog(DeploymentLogLevel.Info, "starting",
-                    $"Contenedor previo {instance.ContainerName} retirado para liberar el nombre.",
-                    clock.UtcNow);
+                await db.SaveChangesAsync(ct).ConfigureAwait(false);
             }
 
-            var newContainerId = await TryRunContainerAsync(deployment, instance, ct)
-                .ConfigureAwait(false);
-            deployment.RecordNewContainer(newContainerId, clock.UtcNow);
-            await db.SaveChangesAsync(ct).ConfigureAwait(false);
+            if (!alreadyRunning)
+            {
+                // === Pulling ===
+                deployment.Transition(DeploymentStatus.Pulling, clock.UtcNow);
+                await TryPullImageAsync(deployment, instance, ct).ConfigureAwait(false);
+                if (!resumed)
+                {
+                    await db.SaveChangesAsync(ct).ConfigureAwait(false);
+                }
+
+                // === Starting ===
+                // Se guarda ANTES de tocar contenedores: si el proceso muere desde aquí, quien retome
+                // sabe que el previo pudo retirarse y ya nadie puede cancelar.
+                deployment.Transition(DeploymentStatus.Starting, clock.UtcNow);
+                await db.SaveChangesAsync(ct).ConfigureAwait(false);
+
+                // Liberar el nombre estable del contenedor si había uno previo (redeploy) o si un intento
+                // interrumpido pudo crearlo. Mantener el mismo nombre permite que el proxy conserve su
+                // Route (http://{name}:{port}). Implica un breve downtime; si el nuevo no pasa healthcheck
+                // se re-levanta el previo (rollback).
+                if (resumed || !string.IsNullOrWhiteSpace(deployment.OldContainerId))
+                {
+                    await TryRemoveContainerAsync(instance.TargetVmId, instance.ContainerName, ct)
+                        .ConfigureAwait(false);
+                    deployment.AppendLog(DeploymentLogLevel.Info, "starting",
+                        $"Contenedor previo {instance.ContainerName} retirado para liberar el nombre.",
+                        clock.UtcNow);
+                }
+
+                var newContainerId = await TryRunContainerAsync(deployment, instance, ct)
+                    .ConfigureAwait(false);
+                deployment.RecordNewContainer(newContainerId, clock.UtcNow);
+                await db.SaveChangesAsync(ct).ConfigureAwait(false);
+            }
 
             // === Healthcheck ===
-            deployment.Transition(DeploymentStatus.Healthcheck, clock.UtcNow);
+            if (deployment.Status != DeploymentStatus.Healthcheck)
+            {
+                deployment.Transition(DeploymentStatus.Healthcheck, clock.UtcNow);
+            }
             var healthy = await PollContainerHealthyAsync(deployment, instance, ct).ConfigureAwait(false);
             await db.SaveChangesAsync(ct).ConfigureAwait(false);
             if (!healthy)
@@ -209,6 +241,41 @@ public sealed class DeploymentOrchestrator(
             await PersistAndPublishFailureAsync(deployment, ct).ConfigureAwait(false);
         }
     }
+
+    public async Task AbandonAsync(DeploymentId deploymentId, CancellationToken ct)
+    {
+        var deployment = await db.Deployments
+            .Include(d => d.Logs)
+            .FirstOrDefaultAsync(d => d.Id == deploymentId, ct)
+            .ConfigureAwait(false);
+        if (deployment is null || deployment.Status.IsTerminal())
+        {
+            return;
+        }
+
+        // Primero se cierra: si esto también se interrumpe, no se vuelve a intentar sin fin.
+        FailAndPersist(deployment, "interrupted",
+            "El deployment se interrumpió demasiadas veces sin terminar. Revise los logs del central.");
+        await PersistAndPublishFailureAsync(deployment, ct).ConfigureAwait(false);
+
+        if (deployment.FailedAtStage is DeploymentStatus.Pending or DeploymentStatus.Pulling
+            || string.IsNullOrWhiteSpace(deployment.OldContainerId))
+        {
+            return;
+        }
+        var instance = await instanceLookup.GetByIdAsync(deployment.InstanceId, ct).ConfigureAwait(false);
+        if (instance is not null)
+        {
+            await TryRemoveContainerAsync(instance.TargetVmId, instance.ContainerName, ct).ConfigureAwait(false);
+            await DoRollbackAsync(deployment, instance, ct).ConfigureAwait(false);
+            await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Compara IDs de contenedor: según el runtime, uno puede venir abreviado.</summary>
+    private static bool IsSameContainer(string? left, string? right)
+        => left is { Length: >= 12 } && right is { Length: >= 12 }
+            && (left.StartsWith(right, StringComparison.Ordinal) || right.StartsWith(left, StringComparison.Ordinal));
 
     private async Task TryPullImageAsync(Domain.Deployment.Deployment deployment,
         InstanceForDeployView instance, CancellationToken ct)
