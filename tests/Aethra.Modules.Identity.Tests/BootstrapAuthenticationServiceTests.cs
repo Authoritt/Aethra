@@ -134,13 +134,47 @@ public sealed class BootstrapAuthenticationServiceTests
         logger.LoggedEvents.Should().Contain(e => e.Id == 2102 && e.Name == "BootstrapLoginInvalidCredentials");
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("   ")]
+    public async Task Without_hash_or_seed_every_password_is_rejected_and_logged(string? blankSeed)
+    {
+        // GH #141: "aethra-dev" era la contraseña pública por defecto; esta prueba cae si vuelve.
+        var (service, logger) = CreateService(allowBootstrap: true, seed: blankSeed);
+
+        foreach (var password in new[] { "aethra-dev", "", " ", "   ", "admin" })
+        {
+            var outcome = await service.AuthenticateAsync(
+                hasPersistedUsers: false,
+                email: AdminEmail,
+                password: password,
+                cancellationToken: CancellationToken.None);
+
+            outcome.Should().Be(BootstrapAuthenticationOutcome.InvalidCredentials);
+        }
+
+        logger.LoggedEvents.Should().Contain(e => e.Id == 2104 && e.Name == "BootstrapLoginWithoutCredential");
+        logger.LoggedEvents.Should().NotContain(e => e.Id == 2103);
+    }
+
+    [Fact]
+    public async Task Store_without_credential_rejects_by_itself()
+    {
+        var store = new SingleUserStore(Options.Create(new IdentityOptions { AdminEmail = AdminEmail }));
+
+        store.HasCredential.Should().BeFalse();
+        store.ValidateCredentials(AdminEmail, "aethra-dev").Should().BeFalse();
+        (await store.ValidateCredentialsAsync(
+            AdminEmail, "aethra-dev", new PassThroughAttemptLimiter(), CancellationToken.None)).Should().BeFalse();
+    }
+
     private static (BootstrapAuthenticationService Service, RecordingLogger<BootstrapAuthenticationService> Logger)
-        CreateService(bool allowBootstrap)
+        CreateService(bool allowBootstrap, string? seed = AdminPassword)
     {
         var options = Options.Create(new IdentityOptions
         {
             AdminEmail = AdminEmail,
-            AdminPasswordSeed = AdminPassword,
+            AdminPasswordSeed = seed,
             AllowBootstrapLogin = allowBootstrap,
         });
 

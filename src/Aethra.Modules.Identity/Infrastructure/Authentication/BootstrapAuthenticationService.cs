@@ -50,6 +50,14 @@ public sealed class BootstrapAuthenticationService(
             return BootstrapAuthenticationOutcome.Disabled;
         }
 
+        if (!singleUserStore.HasCredential)
+        {
+            logger.LogWarning(
+                new EventId(2104, "BootstrapLoginWithoutCredential"),
+                "Autenticacion por bootstrap rechazada porque no hay credencial configurada; defina Identity__AdminPasswordSeed o Identity__AdminPasswordHash y reinicie");
+            return BootstrapAuthenticationOutcome.InvalidCredentials;
+        }
+
         if (password is null || !await singleUserStore.ValidateCredentialsAsync(
                 email,
                 password,
