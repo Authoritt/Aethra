@@ -207,6 +207,6 @@ public sealed class DurableCredentialRotationTests(ServicesPostgreSqlFixture pos
         => host.World.EnvVars.BySource[$"binding:{id}"]
             .Single(v => v.Key.EndsWith("_PASSWORD", StringComparison.Ordinal)).Value;
 
-    private static Task ExecuteAsync(BindingTestHost host, string sql)
+    private static Task<int> ExecuteAsync(BindingTestHost host, string sql)
         => host.QueryAsync(db => db.Database.ExecuteSqlRawAsync(sql));
 }
