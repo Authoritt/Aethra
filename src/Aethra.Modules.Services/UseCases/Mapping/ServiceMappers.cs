@@ -68,6 +68,7 @@ internal static class ServiceMappers
         LastRotatedAt: b.LastRotatedAt,
         Status: b.Status.ToWireName(),
         RevokeRequestedAt: b.RevokeRequestedAt,
+        RotationRequestedAt: b.RotationRequestedAt,
         OperationAttempts: b.OperationAttempts,
         NextAttemptAt: b.NextAttemptAt,
         LastErrorCode: b.LastErrorCode,

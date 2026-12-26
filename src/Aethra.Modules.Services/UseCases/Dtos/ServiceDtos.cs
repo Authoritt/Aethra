@@ -62,6 +62,7 @@ public sealed record ServiceBindingDto(
     DateTimeOffset? LastRotatedAt,
     string Status,
     DateTimeOffset? RevokeRequestedAt,
+    DateTimeOffset? RotationRequestedAt,
     int OperationAttempts,
     DateTimeOffset? NextAttemptAt,
     string? LastErrorCode,

@@ -335,6 +335,7 @@ export interface ServiceBindingDto {
   lastRotatedAt: string | null;
   status: ServiceBindingStatus;
   revokeRequestedAt: string | null;
+  rotationRequestedAt: string | null;
   operationAttempts: number;
   nextAttemptAt: string | null;
   lastErrorCode: string | null;
@@ -346,6 +347,8 @@ export type ServiceBindingStatus =
   | "ready"
   | "revoke_pending"
   | "revoke_failed"
+  | "rotation_pending"
+  | "rotation_failed"
   | "revoked";
 
 export interface CreateServiceRequest {

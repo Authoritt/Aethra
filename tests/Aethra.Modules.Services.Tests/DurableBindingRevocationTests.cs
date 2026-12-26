@@ -1,10 +1,13 @@
 using Aethra.Modules.Services.Domain;
+using Aethra.Modules.Services.Infrastructure;
 using Aethra.Modules.Services.Infrastructure.Provisioning;
 using Aethra.Modules.Services.Infrastructure.Reconciliation;
 using Aethra.Modules.Services.UseCases.Commands;
 using Aethra.Shared.Contracts.Services;
 using Aethra.Shared.Kernel.Results;
 using FluentAssertions;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace Aethra.Modules.Services.Tests;
@@ -66,7 +69,7 @@ public sealed class DurableBindingRevocationTests(ServicesPostgreSqlFixture post
         (await host.RevokeAsync(id)).Value.Status.Should().Be("revoke_pending");
         host.World.Provisioner.RevokeCalls.Should().Be(0, "otro proceso puede seguir vivo");
 
-        host.World.Clock.UtcNow += BindingRevoker.Lease;
+        host.World.Clock.UtcNow += BindingOperationRunner.Lease;
         await host.RunWorkerAsync();
 
         (await host.LoadAsync(id)).Status.Should().Be(ServiceBindingStatus.Revoked);
@@ -107,6 +110,29 @@ public sealed class DurableBindingRevocationTests(ServicesPostgreSqlFixture post
     }
 
     [RequiresContainerRuntimeFact]
+    public async Task Replica_with_a_stale_copy_does_not_repeat_the_attempt()
+    {
+        await using var host = await BindingTestHost.CreateAsync(postgres);
+        await using var replica = host.Restart();
+        var id = (await host.CreateBindingAsync(await host.SeedServiceAsync())).Value.Id;
+
+        // La réplica lee el binding, y antes de que lo tome ya lo ha revocado otro proceso.
+        var attempted = await replica.InScopeAsync(async sp =>
+        {
+            var db = sp.GetRequiredService<ServicesDbContext>();
+            var stale = (await db.ServiceBindings.ToListAsync()).Single();
+            await host.RevokeAsync(id);
+            stale.RequestRevoke(host.World.Clock.UtcNow);
+            var won = await sp.GetRequiredService<BindingOperationRunner>().AttemptAsync(stale, default);
+            stale.RevokedAt.Should().NotBeNull("al perder se recarga lo que hizo el otro");
+            return won;
+        });
+
+        attempted.Should().BeFalse();
+        host.World.Provisioner.RevokeCalls.Should().Be(1);
+    }
+
+    [RequiresContainerRuntimeFact]
     public async Task Unexpected_error_or_unreadable_credentials_keep_the_revocation_pending()
     {
         await using var host = await BindingTestHost.CreateAsync(postgres);
@@ -138,7 +164,7 @@ public sealed class DurableBindingRevocationTests(ServicesPostgreSqlFixture post
         (await host.CreateBindingAsync(service)).Error.Code.Should().Be("binding.revocation_pending");
         // Si se dejara, el reintento borraría el recurso recién creado para la otra instance.
         (await host.CreateBindingAsync(service, "ins_2")).Error.Code.Should().Be("binding.resource_in_use");
-        (await host.SendAsync<RotateCredentialsHandler, Result>(h => h.Handle(new(id), default)))
+        (await host.RotateAsync(id))
             .Error.Code.Should().Be("binding.revocation_pending");
         (await host.SendAsync<DeleteServiceHandler, Result>(h => h.Handle(new(service.Id.ToString()), default)))
             .IsSuccess.Should().BeTrue();

@@ -88,8 +88,8 @@ public sealed class RevokeBindingCommandTests
         IEnvVarWriter envWriter)
     {
         var clock = new FixedClock(Now.AddMinutes(2));
-        return new RevokeBindingHandler(db, new BindingRevoker(db, [provisioner], new StaticBindingCodec(), envWriter,
-            clock, NullLogger<BindingRevoker>.Instance), clock);
+        return new RevokeBindingHandler(db, new BindingOperationRunner(db, [provisioner], new StaticBindingCodec(),
+            envWriter, new DefaultBindingEnvVarMapper(), clock, NullLogger<BindingOperationRunner>.Instance), clock);
     }
 
     private static ServicesDbContext NewDb()

@@ -2594,16 +2594,30 @@ public static class OperationsEndpoints
             .OrderBy(b => b.CreatedAt)
             .ToListAsync(ct)
             .ConfigureAwait(false);
-        foreach (var binding in failed.Where(b => b.Status == ServiceBindingStatus.RevokeFailed))
+        foreach (var binding in failed)
         {
+            var (code, title, action) = binding.Status switch
+            {
+                ServiceBindingStatus.RevokeFailed => ("binding.revocation_failed",
+                    $"Credential of '{binding.ResourceName}' may still be valid: {binding.LastErrorCode}",
+                    "Check the service; revocation is retried automatically"),
+                ServiceBindingStatus.RotationFailed => ("binding.rotation_failed",
+                    $"Credential rotation of '{binding.ResourceName}' is incomplete: {binding.LastErrorCode}",
+                    "Check the service; rotation is retried automatically"),
+                _ => default,
+            };
+            if (code is null)
+            {
+                continue;
+            }
             var env = snapshot.Instances.FirstOrDefault(i => i.id == binding.InstanceId);
             var app = env is null ? null : snapshot.Templates.GetValueOrDefault(env.templateId);
             var client = env is null ? null : snapshot.Clients.GetValueOrDefault(env.clientId);
             issues.Add(new OperationalIssueDto(
-                $"binding:{binding.Id}:revocation_failed",
-                "binding.revocation_failed",
+                $"binding:{binding.Id}:{code}",
+                code,
                 "critical",
-                $"Credential of '{binding.ResourceName}' may still be valid: {binding.LastErrorCode}",
+                title,
                 "ServiceBinding",
                 binding.Id.ToString(),
                 env?.id,
@@ -2611,8 +2625,8 @@ public static class OperationsEndpoints
                 app?.name,
                 client?.displayName,
                 env?.environment,
-                binding.RevokeRequestedAt,
-                "Check the service; revocation is retried automatically",
+                binding.RevokeRequestedAt ?? binding.RotationRequestedAt,
+                action,
                 $"/services/{binding.ServiceId}"));
         }
     }

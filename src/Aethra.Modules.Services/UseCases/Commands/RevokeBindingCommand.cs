@@ -18,7 +18,7 @@ namespace Aethra.Modules.Services.UseCases.Commands;
 /// </summary>
 public sealed record RevokeBindingCommand(string BindingId) : ICommand<ServiceBindingDto>;
 
-internal sealed class RevokeBindingHandler(ServicesDbContext db, BindingRevoker revoker, IClock clock)
+internal sealed class RevokeBindingHandler(ServicesDbContext db, BindingOperationRunner runner, IClock clock)
     : ICommandHandler<RevokeBindingCommand, ServiceBindingDto>
 {
     public async Task<Result<ServiceBindingDto>> Handle(RevokeBindingCommand request, CancellationToken cancellationToken)
@@ -35,10 +35,27 @@ internal sealed class RevokeBindingHandler(ServicesDbContext db, BindingRevoker 
             return Error.NotFound("binding.not_found", $"Binding '{request.BindingId}' no existe.");
         }
 
-        if (binding.RevokedAt is null && !binding.IsAttemptRunning(clock.UtcNow))
+        // Se repite solo si otro proceso (p. ej. una rotación que termina) cambió el binding a la vez: la
+        // petición de revocar no se puede perder por eso.
+        for (var i = 0; i < 3 && binding.RevokedAt is null; i++)
         {
+            var running = binding.IsAttemptRunning(clock.UtcNow);
+            if (running && binding.RevokeRequestedAt is not null)
+            {
+                break;
+            }
             binding.RequestRevoke(clock.UtcNow);
-            await revoker.AttemptAsync(binding, cancellationToken);
+            // Con un intento de rotación en marcha basta con guardar la petición: el worker la ejecuta después.
+            if (running
+                ? await runner.TrySaveAsync(binding, cancellationToken)
+                : await runner.AttemptAsync(binding, cancellationToken))
+            {
+                break;
+            }
+        }
+        if (binding.RevokedAt is null && binding.RevokeRequestedAt is null)
+        {
+            return Error.Conflict("binding.busy", "El binding está cambiando ahora mismo. Vuelve a intentarlo.");
         }
         return ServiceMappers.ToDto(binding, instanceSlug: null);
     }

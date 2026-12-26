@@ -46,7 +46,7 @@ internal sealed class BindingOperationsWorker(
         {
             var now = scope.ServiceProvider.GetRequiredService<IClock>().UtcNow;
             due = await scope.ServiceProvider.GetRequiredService<ServicesDbContext>().ServiceBindings
-                .Where(b => b.RevokedAt == null && b.RevokeRequestedAt != null && b.NextAttemptAt <= now)
+                .Where(b => b.RevokedAt == null && b.NextAttemptAt <= now)
                 .OrderBy(b => b.NextAttemptAt)
                 .Select(b => b.Id)
                 .Take(BatchSize)
@@ -61,19 +61,18 @@ internal sealed class BindingOperationsWorker(
             var services = scope.ServiceProvider;
             var binding = await services.GetRequiredService<ServicesDbContext>().ServiceBindings
                 .FirstOrDefaultAsync(b => b.Id == id, cancellationToken).ConfigureAwait(false);
-            if (binding is null || binding.RevokedAt is not null
-                || binding.NextAttemptAt > services.GetRequiredService<IClock>().UtcNow)
+            if (binding?.NextAttemptAt is not { } next || next > services.GetRequiredService<IClock>().UtcNow)
             {
                 continue;
             }
             try
             {
-                await services.GetRequiredService<BindingRevoker>()
+                await services.GetRequiredService<BindingOperationRunner>()
                     .AttemptAsync(binding, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                logger.LogWarning(ex, "Fallo reintentando la revocación del binding {Id}", id);
+                logger.LogWarning(ex, "Fallo reintentando la operación pendiente del binding {Id}", id);
             }
         }
     }
