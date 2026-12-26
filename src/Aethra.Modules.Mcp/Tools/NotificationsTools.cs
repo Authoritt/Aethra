@@ -142,7 +142,7 @@ public sealed class NotificationsTools(IMediator mediator, IMcpCallerContext cal
     [RequiresScope(McpScopes.NotificationsWrite)]
     [Description("Elimina un canal de notificación: detiene los envíos futuros por ese canal. El historial de "
         + "deliveries ya registrado NO se borra (consultable con aethra_list_notification_deliveries). "
-        + "Usá dry_run=true primero para confirmar.")]
+        + "Usá dryRun=true primero para confirmar.")]
     public async Task<object> DeleteChannelAsync(
         [Description("ID del canal (formato 'nch_...'; lo lista aethra_list_notification_channels).")] string channelId,
         [Description("Si true, NO borra — devuelve el plan.")] bool dryRun,
@@ -168,18 +168,25 @@ public sealed class NotificationsTools(IMediator mediator, IMcpCallerContext cal
     [RequiresScope(McpScopes.NotificationsWrite)]
     [Description("Actualiza (patch) un canal de notificación: activar/pausar (is_active), reemplazar el config "
         + "(mismo shape que en create según el type) y/o los event_filters. Sólo cambia los campos provistos; los "
-        + "omitidos quedan igual. Por seguridad el config NO se devuelve (se cifra) — sólo se confirma qué cambió."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + "omitidos quedan igual. Por seguridad el config NO se devuelve (se cifra) — sólo se confirma qué cambió.")]
     public async Task<object> UpdateChannelAsync(
         [Description("ID del canal (formato 'nch_...').")] string channelId,
         [Description("true = activa el canal, false = lo pausa. Omitir/null = no cambiar.")] bool? isActive,
         [Description("Nuevo config (dict JSON; shape según el type). Omitir = no cambiar. NO se devuelve en la respuesta.")] JsonElement? config,
         [Description("Reemplaza la lista de event types filtrados (ej. ['deploy.failed']). Omitir = no cambiar.")] IReadOnlyList<string>? eventFilters,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.NotificationsWrite))
         {
             return McpResponses.InsufficientScope(McpScopes.NotificationsWrite);
+        }
+        if (dryRun)
+        {
+            return await McpDryRun.PlanAsync(
+                McpDryRun.FindAsync(mediator.Send(new ListChannelsQuery(), ct), c => c.Id == channelId, channelId),
+                $"PATCH /api/notifications/channels/{channelId}",
+                c => new { channelId, name = c.Name, type = c.Type, current = new { isActive = c.IsActive, eventFilters = c.EventFilters }, requested = new { isActive, eventFilters, replacesConfig = config.HasValue }, note = "null = no cambia" }).ConfigureAwait(false);
         }
         var result = await mediator
             .Send(new PatchChannelCommand(channelId, isActive, config, eventFilters), ct)

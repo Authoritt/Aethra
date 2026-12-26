@@ -54,19 +54,25 @@ public sealed class ProjectsTools(IMediator mediator, IMcpCallerContext caller)
     [McpServerTool(Name = "aethra_create_project", Destructive = false, Idempotent = false, OpenWorld = false)]
     [RequiresScope(McpScopes.ProjectsWrite)]
     [Description("Crea un proyecto: el contenedor de nivel superior que agrupa templates, clients e instances. "
-        + "Devuelve el detalle del proyecto creado."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + "Devuelve el detalle del proyecto creado.")]
     public async Task<object> CreateAsync(
         [Description("Slug único (lowercase, a-z 0-9 -).")] string slug,
         [Description("Nombre display human-readable.")] string name,
         [Description("Descripción opcional.")] string? description,
         [Description("Color hex opcional para la UI (ej. '#22c55e').")] string? color,
         [Description("Icon opcional (nombre/emoji para la UI).")] string? icon,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.ProjectsWrite))
         {
             return McpResponses.InsufficientScope(McpScopes.ProjectsWrite);
+        }
+        if (dryRun)
+        {
+            return McpResponses.DryRun(
+                "POST /api/projects",
+                new { slug, name, description, color, icon });
         }
         var result = await mediator
             .Send(new CreateProjectCommand(slug, name, description, color, icon), ct)
@@ -78,7 +84,7 @@ public sealed class ProjectsTools(IMediator mediator, IMcpCallerContext caller)
     [RequiresScope(McpScopes.ProjectsWrite)]
     [Description("CRITICAL: borra un proyecto y TODO su árbol en CASCADA (instancias desplegadas, templates, clients "
         + "y sus env vars/secrets) — hard delete, no recuperable. Si el proyecto tiene instancias desplegadas, FALLA "
-        + "salvo que pases force=true para confirmar la cascada. Usá dry_run=true primero para ver el plan.")]
+        + "salvo que pases force=true para confirmar la cascada. Usá dryRun=true primero para ver el plan.")]
     public async Task<object> DeleteAsync(
         [Description("ID del proyecto (formato 'prj_...').")] string projectId,
         [Description("Si true, confirma el borrado en CASCADA aunque haya instancias desplegadas.")] bool force,
@@ -110,8 +116,7 @@ public sealed class ProjectsTools(IMediator mediator, IMcpCallerContext caller)
     [McpServerTool(Name = "aethra_create_client", Destructive = false, Idempotent = false, OpenWorld = false)]
     [RequiresScope(McpScopes.ProjectsWrite)]
     [Description("Crea un client (tenant) dentro de un proyecto. El slug es único por proyecto. "
-        + "Devuelve el detalle del client."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + "Devuelve el detalle del client.")]
     public async Task<object> CreateClientAsync(
         [Description("ID del proyecto contenedor (formato 'prj_...').")] string projectId,
         [Description("Slug único dentro del proyecto (lowercase, a-z 0-9 -).")] string slug,
@@ -119,11 +124,19 @@ public sealed class ProjectsTools(IMediator mediator, IMcpCallerContext caller)
         [Description("Descripción opcional.")] string? description,
         [Description("Email de contacto opcional.")] string? contactEmail,
         [Description("Tag de facturación opcional.")] string? billingTag,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.ProjectsWrite))
         {
             return McpResponses.InsufficientScope(McpScopes.ProjectsWrite);
+        }
+        if (dryRun)
+        {
+            return await McpDryRun.PlanAsync(
+                mediator.Send(new GetProjectByIdQuery(projectId), ct),
+                $"POST /api/projects/{projectId}/clients",
+                p => new { projectId, projectSlug = p.slug, slug, displayName, description, contactEmail, billingTag }).ConfigureAwait(false);
         }
         var result = await mediator
             .Send(new CreateClientCommand(projectId, slug, displayName, description, contactEmail, billingTag), ct)
@@ -201,8 +214,7 @@ public sealed class ProjectsTools(IMediator mediator, IMcpCallerContext caller)
     [RequiresScope(McpScopes.ProjectsWrite)]
     [Description("Crea una Instance = Template × Client × Environment en una VM target. Usa los puertos/volúmenes/"
         + "healthcheck por defecto del template (ajustables luego vía reconfigure/REST). Devuelve el detalle. "
-        + "OJO: crear la instance NO la despliega — usá aethra_deploy_instance_native o aethra_deploy_app_environment después."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + "OJO: crear la instance NO la despliega — usá aethra_deploy_instance_native o aethra_deploy_app_environment después.")]
     public async Task<object> CreateInstanceAsync(
         [Description("ID del template (formato 'tpl_...').")] string templateId,
         [Description("ID del client/tenant (formato 'cli_...').")] string clientId,
@@ -211,11 +223,19 @@ public sealed class ProjectsTools(IMediator mediator, IMcpCallerContext caller)
         [Description("Slug override opcional; null = se deriva de template+client.")] string? slugOverride,
         [Description("Si true, redeploya automáticamente al llegar un build nuevo de la rama trackeada.")] bool autoDeployOnNewBuild,
         [Description("Ref git a trackear (ej. 'refs/heads/main'). Null = cascada template/environment.")] string? trackedRef,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.ProjectsWrite))
         {
             return McpResponses.InsufficientScope(McpScopes.ProjectsWrite);
+        }
+        if (dryRun)
+        {
+            return await McpDryRun.PlanAsync(
+                mediator.Send(new Aethra.Modules.Projects.UseCases.Templates.Queries.GetTemplateByIdQuery(templateId), ct),
+                $"POST /api/templates/{templateId}/instances",
+                t => new { templateId, templateSlug = t.slug, clientId, environment, targetVmId, slugOverride, autoDeployOnNewBuild, trackedRef, action = "crea la instance; no la despliega" }).ConfigureAwait(false);
         }
         var cmd = new CreateInstanceCommand(
             TemplateId: templateId,
@@ -236,8 +256,7 @@ public sealed class ProjectsTools(IMediator mediator, IMcpCallerContext caller)
     [RequiresScope(McpScopes.ProjectsWrite)]
     [Description("Crea un Template (definición de app desde un repo Git) dentro de un proyecto. El webhook secret se "
         + "genera en el server y por seguridad NO se devuelve por MCP — obtenelo en la UI o rotalo con "
-        + "aethra_rotate_webhook_secret. BuildArgs se fijan con el parametro buildArgs (objeto nombre->valor); la credencial de token vía UI/REST si se necesita."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + "aethra_rotate_webhook_secret. BuildArgs se fijan con el parametro buildArgs (objeto nombre->valor); la credencial de token vía UI/REST si se necesita.")]
     public async Task<object> CreateTemplateAsync(
         [Description("ID del proyecto contenedor (formato 'prj_...').")] string projectId,
         [Description("Slug único dentro del proyecto (lowercase, a-z 0-9 -).")] string slug,
@@ -254,11 +273,19 @@ public sealed class ProjectsTools(IMediator mediator, IMcpCallerContext caller)
         [Description("--build-arg del build git como objeto {\"NOMBRE\":\"valor\"}; el valor admite {instance} (slug) y "
             + "{domain} (host de la instancia). Ej: {\"NEXT_PUBLIC_API_URL\":\"https://api.{domain}\"}. Opcional.")]
         Dictionary<string, string>? buildArgs,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.ProjectsWrite))
         {
             return McpResponses.InsufficientScope(McpScopes.ProjectsWrite);
+        }
+        if (dryRun)
+        {
+            return await McpDryRun.PlanAsync(
+                mediator.Send(new GetProjectByIdQuery(projectId), ct),
+                $"POST /api/projects/{projectId}/templates",
+                p => new { projectId, projectSlug = p.slug, slug, name, gitRepoUrl = McpDryRun.WithoutUserInfo(gitRepoUrl), branch, buildType, description, baseDirectory, dockerfilePath, composeFilePath, accessTokenCredentialName, watchPaths, buildArgs = buildArgs?.Keys }).ConfigureAwait(false);
         }
         var cmd = new CreateTemplateCommand(
             ProjectId: projectId,

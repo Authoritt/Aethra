@@ -56,19 +56,26 @@ public sealed class ServicesTools(IMediator mediator, IMcpCallerContext caller)
 
     [McpServerTool(Name = "aethra_create_service", Destructive = false, Idempotent = false, OpenWorld = false)]
     [RequiresScope(McpScopes.ServicesWrite)]
-    [Description("Crea un servicio gestionado (Postgres, Redis, etc.) a partir de una plantilla. Genera credenciales admin cifradas internamente."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+    [Description("Crea un servicio gestionado (Postgres, Redis, etc.) a partir de una plantilla. Genera credenciales admin cifradas internamente.")]
     public async Task<object> CreateServiceAsync(
         [Description("ID de la plantilla (ej. 'postgres-16', 'redis-7'). Lista vía aethra_list_service_templates.")] string templateId,
         [Description("Slug único (lowercase, a-z 0-9 -), max 64.")] string slug,
         [Description("Nombre display human-readable.")] string name,
         [Description("ID de la VM que alojará el contenedor.")] string targetVmId,
         [Description("Si true, expone el servicio a Internet (no aplica a todos los tipos).")] bool exposedExternally,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.ServicesWrite))
         {
             return McpResponses.InsufficientScope(McpScopes.ServicesWrite);
+        }
+        if (dryRun)
+        {
+            return await McpDryRun.PlanAsync(
+                McpDryRun.FindAsync(mediator.Send(new ListTemplatesQuery(), ct), t => t.Id == templateId, templateId),
+                "POST /api/services",
+                t => new { templateId, type = t.Type, image = t.Image, internalPort = t.InternalPort, slug, name, targetVmId, exposedExternally }).ConfigureAwait(false);
         }
         var cmd = new CreateServiceFromTemplateCommand(templateId, slug, name, targetVmId, exposedExternally);
         var result = await mediator.Send(cmd, ct).ConfigureAwait(false);
@@ -79,8 +86,7 @@ public sealed class ServicesTools(IMediator mediator, IMcpCallerContext caller)
     [RequiresScope(McpScopes.ServicesWrite)]
     [Description("Registra ('adopta') un contenedor que YA existe (creado fuera de Aethra) como ManagedService, "
         + "para que aparezca en /services y /data-services SIN provisionarlo ni recrearlo. Ideal para Postgres/"
-        + "Redis levantados a mano. No toca el contenedor: solo guarda metadata + credenciales admin cifradas."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + "Redis levantados a mano. No toca el contenedor: solo guarda metadata + credenciales admin cifradas.")]
     public async Task<object> AdoptServiceAsync(
         [Description("Slug único del servicio (ej. 'main-postgres', 'cache-redis').")] string slug,
         [Description("Nombre display human-readable.")] string name,
@@ -94,11 +100,18 @@ public sealed class ServicesTools(IMediator mediator, IMcpCallerContext caller)
         [Description("Usuario admin del servicio existente. Vacío = 'admin'.")] string? adminUser,
         [Description("Password admin (para Redis sin auth, dejar vacío).")] string? adminPassword,
         [Description("Si true, marca el servicio como expuesto externamente.")] bool exposedExternally,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.ServicesWrite))
         {
             return McpResponses.InsufficientScope(McpScopes.ServicesWrite);
+        }
+        if (dryRun)
+        {
+            return McpResponses.DryRun(
+                "POST /api/services/adopt",
+                new { slug, name, type, version, targetVmId, containerName, image, internalPort, networkName = networkName ?? "aethra-net", adminUser, adminPasswordProvided = !string.IsNullOrEmpty(adminPassword), exposedExternally, action = "solo registra metadata y credenciales; no toca el contenedor" });
         }
         var cmd = new AdoptServiceCommand(
             Slug: slug,
@@ -119,15 +132,15 @@ public sealed class ServicesTools(IMediator mediator, IMcpCallerContext caller)
 
     [McpServerTool(Name = "aethra_bind_service", Destructive = false, Idempotent = false, OpenWorld = false)]
     [RequiresScope(McpScopes.ServicesWrite)]
-    [Description("Crea un binding (Instance ↔ ManagedService): provisiona credenciales y las inyecta como env vars (DATABASE_URL, etc)."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+    [Description("Crea un binding (Instance ↔ ManagedService): provisiona credenciales y las inyecta como env vars (DATABASE_URL, etc).")]
     public async Task<object> BindServiceAsync(
         [Description("ID de la Instance (formato 'ins_...').")] string instanceId,
         [Description("ID del ManagedService.")] string serviceId,
         [Description("Nombre del recurso interno (DB name, namespace, etc.). Si null, se infiere del slug de la instance.")] string? resourceName,
         [Description("Permisos: 'Owner', 'ReadWrite', 'ReadOnly'. Default 'ReadWrite'.")] string? permissions,
         [Description("Prefijo opcional para los nombres de env vars (ej. 'DB_').")] string? envVarPrefix,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.ServicesWrite))
         {
@@ -140,6 +153,13 @@ public sealed class ServicesTools(IMediator mediator, IMcpCallerContext caller)
                 $"permissions='{permissions}' inválido. Use Owner, ReadWrite o ReadOnly.", "validation");
         }
 
+        if (dryRun)
+        {
+            return await McpDryRun.PlanAsync(
+                mediator.Send(new Aethra.Modules.Services.UseCases.Queries.GetServiceByIdQuery(serviceId), ct),
+                $"POST /api/services/{serviceId}/bindings",
+                s => new { serviceId, service = s.Slug, type = s.Type, instanceId, resourceName, permissions = perm.ToString(), envVarPrefix, action = "crea credenciales en el servicio y las inyecta como env vars de la instance" }).ConfigureAwait(false);
+        }
         // MigrationsHook es un record con varios campos; la versión actual de la tool no lo expone
         // — se puede setear vía REST o en una iteración futura de la tool MCP (no bloquea binding).
         var cmd = new CreateBindingCommand(
@@ -175,15 +195,26 @@ public sealed class ServicesTools(IMediator mediator, IMcpCallerContext caller)
     [RequiresScope(McpScopes.ServicesWrite)]
     [Description("Revoca un binding (Instance ↔ ManagedService): lo marca como revocado y des-aprovisiona las "
         + "credenciales inyectadas. La app afectada PERDERÁ acceso al servicio (requiere redeploy/restart). "
-        + "Usá aethra_list_bindings para obtener el binding_id."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + "Usá aethra_list_bindings para obtener el binding_id.")]
     public async Task<object> UnbindServiceAsync(
         [Description("ID del ServiceBinding a revocar (formato 'bnd_...').")] string bindingId,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.ServicesWrite))
         {
             return McpResponses.InsufficientScope(McpScopes.ServicesWrite);
+        }
+        if (dryRun)
+        {
+            return await McpDryRun.PlanAsync(
+                McpDryRun.FindInAsync(
+                    mediator.Send(new ListServicesQuery(), ct),
+                    s => mediator.Send(new ListBindingsQuery(s.Id), ct),
+                    b => b.Id == bindingId,
+                    bindingId),
+                $"DELETE /api/bindings/{bindingId}",
+                b => new { bindingId, serviceId = b.ServiceId, instanceId = b.InstanceId, instance = b.InstanceSlug, resourceName = b.ResourceName, action = "revoca las credenciales; la app pierde el acceso al servicio" }).ConfigureAwait(false);
         }
         var result = await mediator.Send(new RevokeBindingCommand(bindingId), ct).ConfigureAwait(false);
         return result.IsSuccess
@@ -193,15 +224,26 @@ public sealed class ServicesTools(IMediator mediator, IMcpCallerContext caller)
 
     [McpServerTool(Name = "aethra_rotate_credentials", Destructive = true, Idempotent = false, OpenWorld = false)]
     [RequiresScope(McpScopes.ServicesWrite)]
-    [Description("Rota las credenciales de un ServiceBinding y reinyecta las env vars (la app necesitará redeploy/restart para tomarlas)."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+    [Description("Rota las credenciales de un ServiceBinding y reinyecta las env vars (la app necesitará redeploy/restart para tomarlas).")]
     public async Task<object> RotateCredentialsAsync(
         [Description("ID del ServiceBinding (formato 'bnd_...').")] string bindingId,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.ServicesWrite))
         {
             return McpResponses.InsufficientScope(McpScopes.ServicesWrite);
+        }
+        if (dryRun)
+        {
+            return await McpDryRun.PlanAsync(
+                McpDryRun.FindInAsync(
+                    mediator.Send(new ListServicesQuery(), ct),
+                    s => mediator.Send(new ListBindingsQuery(s.Id), ct),
+                    b => b.Id == bindingId,
+                    bindingId),
+                $"POST /api/bindings/{bindingId}/rotate",
+                b => new { bindingId, serviceId = b.ServiceId, instanceId = b.InstanceId, instance = b.InstanceSlug, resourceName = b.ResourceName, lastRotatedAt = b.LastRotatedAt, action = "cambia la contraseña y reinyecta las env vars; la app necesita redeploy" }).ConfigureAwait(false);
         }
         var result = await mediator.Send(new RotateCredentialsCommand(bindingId), ct).ConfigureAwait(false);
         return result.IsSuccess
@@ -214,7 +256,7 @@ public sealed class ServicesTools(IMediator mediator, IMcpCallerContext caller)
     [Description("Da de baja un Managed Service: lo marca como Stopped y lo deregistra de Aethra. "
         + "IMPORTANTE: NO toca el contenedor ni los datos reales (no borra el container, volumen ni la BD) y NO hace "
         + "hard-delete del registro — sólo lo saca de la gestión activa. Bloquea si el servicio tiene bindings "
-        + "activos (revocalos antes con aethra_unbind_service). Usá dry_run=true primero para confirmar.")]
+        + "activos (revocalos antes con aethra_unbind_service). Usá dryRun=true primero para confirmar.")]
     public async Task<object> DeleteServiceAsync(
         [Description("ID del Managed Service (formato 'svc_...').")] string serviceId,
         [Description("Si true, NO ejecuta — devuelve el plan.")] bool dryRun,

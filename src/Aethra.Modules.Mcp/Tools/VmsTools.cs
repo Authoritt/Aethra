@@ -90,16 +90,23 @@ public sealed class VmsTools(IMediator mediator, IMcpCallerContext caller)
     [McpServerTool(Name = "aethra_set_vm_accepts_previews", Destructive = false, Idempotent = true, OpenWorld = false)]
     [RequiresScope(McpScopes.VmsWrite)]
     [Description("Marca si una VM acepta despliegues de PREVIEW (entornos efímeros por PR/branch). "
-        + "true = la VM es candidata para correr previews; false = sólo workloads permanentes."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + "true = la VM es candidata para correr previews; false = sólo workloads permanentes.")]
     public async Task<object> SetAcceptsPreviewsAsync(
         [Description("ID de la VM (formato 'vm_...').")] string vmId,
         [Description("true = acepta previews; false = no.")] bool acceptsPreviews,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.VmsWrite))
         {
             return McpResponses.InsufficientScope(McpScopes.VmsWrite);
+        }
+        if (dryRun)
+        {
+            return await McpDryRun.PlanAsync(
+                mediator.Send(new Aethra.Modules.Vms.UseCases.Vms.Queries.GetVmByIdQuery(vmId), ct),
+                $"PATCH /api/vms/{vmId}/accepts-previews",
+                v => new { vmId, name = v.Name, current = new { acceptsPreviews = v.AcceptsPreviews }, requested = new { acceptsPreviews } }).ConfigureAwait(false);
         }
         var result = await mediator
             .Send(new SetAcceptsPreviewsCommand(vmId, acceptsPreviews), ct)

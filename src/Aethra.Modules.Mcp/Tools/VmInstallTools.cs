@@ -225,7 +225,7 @@ public sealed class VmInstallTools(IMediator mediator, IMcpCallerContext caller)
 
     [McpServerTool(Name = "aethra_probe_vm_host_key", Destructive = false, Idempotent = true, OpenWorld = true)]
     [RequiresScope(McpScopes.VmsRead, McpScopes.VmsWrite)] // cuál de los dos depende de los argumentos: lo decide el cuerpo
-    [Description("Sondea la clave pública del host SSH sin enviar credenciales ni comandos. La huella debe confirmarse por otro canal fuera de banda (consola del proveedor de nube o ssh-keygen -lf en la VM): el sondeo es trust-on-first-use (TOFU) a través de la misma red.")]
+    [Description("[Sin dryRun: no cambia nada, solo lee la clave] Sondea la clave pública del host SSH sin enviar credenciales ni comandos. La huella debe confirmarse por otro canal fuera de banda (consola del proveedor de nube o ssh-keygen -lf en la VM): el sondeo es trust-on-first-use (TOFU) a través de la misma red.")]
     public async Task<object> ProbeHostKeyAsync(
         [Description("ID opcional de la VM (formato 'vm_...'). Si se omite, se debe indicar 'host'.")] string? vmId,
         [Description("Hostname o IP a sondear (si vmId no se especifica).")] string? host,
@@ -255,11 +255,19 @@ public sealed class VmInstallTools(IMediator mediator, IMcpCallerContext caller)
     public async Task<object> RotateHostKeyAsync(
         [Description("ID de la VM (formato 'vm_...').")] string vmId,
         [Description("Nueva huella SHA256 del host SSH (ej. 'SHA256:...').")] string newFingerprint,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.VmsWrite))
         {
             return McpResponses.InsufficientScope(McpScopes.VmsWrite);
+        }
+        if (dryRun)
+        {
+            return await McpDryRun.PlanAsync(
+                mediator.Send(new Aethra.Modules.Vms.UseCases.Vms.Queries.GetVmByIdQuery(vmId), ct),
+                $"POST /api/vms/{vmId}/ssh/rotate-host-key",
+                v => new { vmId, name = v.Name, current = new { fingerprint = v.SshHostKeyFingerprint }, requested = new { fingerprint = newFingerprint } }).ConfigureAwait(false);
         }
         var result = await mediator.Send(new RotateVmHostKeyCommand(vmId, newFingerprint), ct).ConfigureAwait(false);
         if (!result.IsSuccess)
@@ -289,17 +297,24 @@ public sealed class VmInstallTools(IMediator mediator, IMcpCallerContext caller)
     [RequiresScope(McpScopes.VmsRead)]
     [Description("Devuelve el bash one-liner para instalar el satélite manualmente. " +
         "OJO: este endpoint ROTA el token de la VM (porque va embebido en el script) — si no usás el script, " +
-        "el token anterior queda inválido. Recomendado cuando preferís NO mandar credenciales SSH por MCP."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        "el token anterior queda inválido. Recomendado cuando preferís NO mandar credenciales SSH por MCP.")]
     public async Task<object> GetInstallScriptAsync(
         [Description("ID de la VM (formato 'vm_...').")] string vmId,
         [Description("Container runtime: 'docker' (default) o 'podman'.")] string? containerRuntime,
         [Description("Si true, el script intentará instalar el runtime con apt-get/yum.")] bool? installContainerRuntime,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.VmsRead))
         {
             return McpResponses.InsufficientScope(McpScopes.VmsRead);
+        }
+        if (dryRun)
+        {
+            return await McpDryRun.PlanAsync(
+                mediator.Send(new Aethra.Modules.Vms.UseCases.Vms.Queries.GetVmByIdQuery(vmId), ct),
+                $"GET /api/vms/{vmId}/install-script",
+                v => new { vmId, name = v.Name, status = v.Status, action = "genera el script y ROTA el token del satélite; el anterior deja de valer" }).ConfigureAwait(false);
         }
         var runtime = string.IsNullOrWhiteSpace(containerRuntime) ? "docker" : containerRuntime!;
         var result = await mediator.Send(

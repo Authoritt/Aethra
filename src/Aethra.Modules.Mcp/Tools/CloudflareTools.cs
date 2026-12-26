@@ -24,8 +24,7 @@ public sealed class CloudflareTools(IMediator mediator, IMcpCallerContext caller
     [RequiresScope(McpScopes.CloudflareWrite)]
     [Description("Crea un DNS record en Cloudflare (y persiste la copia local con su id externo). Tipos: A, AAAA, "
         + "CNAME, TXT, MX. Para apuntar un hostname a una Instance preferí aethra_attach_domain (hace DNS+ruta+monitor); "
-        + "usá esta tool para records sueltos. Devuelve el record creado."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + "usá esta tool para records sueltos. Devuelve el record creado.")]
     public async Task<object> CreateDnsRecordAsync(
         [Description("ID de la zona Cloudflare gestionada en Aethra.")] string zoneId,
         [Description("Tipo: A | AAAA | CNAME | TXT | MX.")] string type,
@@ -34,11 +33,26 @@ public sealed class CloudflareTools(IMediator mediator, IMcpCallerContext caller
         [Description("TTL en segundos (1 = automático).")] int ttl,
         [Description("Si true, proxea por Cloudflare (sólo válido para A/AAAA/CNAME).")] bool proxied,
         [Description("Comentario opcional.")] string? comment,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.CloudflareWrite))
         {
             return McpResponses.InsufficientScope(McpScopes.CloudflareWrite);
+        }
+        if (dryRun)
+        {
+            return await McpDryRun.PlanAsync(
+                mediator.Send(new GetZoneByIdQuery(zoneId), ct),
+                $"POST /api/cloudflare/zones/{zoneId}/records",
+                z => new
+                {
+                    zone = z.Name,
+                    record = new { type, name, content, ttl, proxied, comment },
+                    existingWithSameName = z.Records
+                        .Where(r => string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase))
+                        .Select(r => new { r.Id, r.Type, r.Content, r.Proxied }),
+                }).ConfigureAwait(false);
         }
         var result = await mediator
             .Send(new CreateDnsRecordCommand(zoneId, type, name, content, ttl, proxied, comment), ct)
@@ -48,7 +62,7 @@ public sealed class CloudflareTools(IMediator mediator, IMcpCallerContext caller
 
     [McpServerTool(Name = "aethra_delete_dns_record", Destructive = true, Idempotent = true, OpenWorld = true)]
     [RequiresScope(McpScopes.CloudflareWrite)]
-    [Description("Borra un DNS record de Cloudflare (y la copia local en Aethra). Usá dry_run=true primero para confirmar.")]
+    [Description("Borra un DNS record de Cloudflare (y la copia local en Aethra). Usá dryRun=true primero para confirmar.")]
     public async Task<object> DeleteDnsRecordAsync(
         [Description("ID del DNS record en Aethra (el que devuelve aethra_create_dns_record).")] string recordId,
         [Description("Si true, NO borra — devuelve el plan.")] bool dryRun,
@@ -73,19 +87,30 @@ public sealed class CloudflareTools(IMediator mediator, IMcpCallerContext caller
     [McpServerTool(Name = "aethra_update_dns_record", Destructive = false, Idempotent = true, OpenWorld = true)]
     [RequiresScope(McpScopes.CloudflareWrite)]
     [Description("Actualiza (patch) un DNS record en Cloudflare: content, ttl, proxied y/o comment. El tipo y el "
-        + "nombre NO se cambian (borrá y recreá para eso). Sólo aplica los campos provistos. Devuelve el record actualizado."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + "nombre NO se cambian (borrá y recreá para eso). Sólo aplica los campos provistos. Devuelve el record actualizado.")]
     public async Task<object> UpdateDnsRecordAsync(
         [Description("ID del DNS record en Aethra.")] string recordId,
         [Description("Nuevo contenido (IP/target/valor). Omitir/null = no cambiar.")] string? content,
         [Description("Nuevo TTL en segundos (1 = automático). Omitir/null = no cambiar.")] int? ttl,
         [Description("Proxy Cloudflare on/off (sólo A/AAAA/CNAME). Omitir/null = no cambiar.")] bool? proxied,
         [Description("Nuevo comentario. Omitir/null = no cambiar.")] string? comment,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.CloudflareWrite))
         {
             return McpResponses.InsufficientScope(McpScopes.CloudflareWrite);
+        }
+        if (dryRun)
+        {
+            return await McpDryRun.PlanAsync(
+                McpDryRun.FindInAsync(
+                    mediator.Send(new ListZonesQuery(), ct),
+                    z => mediator.Send(new ListDnsRecordsQuery(z.Id), ct),
+                    r => r.Id == recordId,
+                    recordId),
+                $"PATCH /api/cloudflare/records/{recordId}",
+                r => new { recordId, type = r.Type, name = r.Name, current = new { content = r.Content, ttl = r.Ttl, proxied = r.Proxied, comment = r.Comment }, requested = new { content, ttl, proxied, comment }, note = "null = no cambia" }).ConfigureAwait(false);
         }
         var result = await mediator
             .Send(new UpdateDnsRecordCommand(recordId, content, ttl, proxied, comment), ct)
@@ -112,18 +137,32 @@ public sealed class CloudflareTools(IMediator mediator, IMcpCallerContext caller
 
     [McpServerTool(Name = "aethra_attach_domain", Destructive = false, Idempotent = false, OpenWorld = false)]
     [RequiresScope(McpScopes.CloudflareWrite)]
-    [Description("Adjunta un hostname a una Instance: crea DNS record en Cloudflare (CNAME proxied), crea Route YARP y opcionalmente un Monitor HTTP. Cada paso devuelve su propio status."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+    [Description("Adjunta un hostname a una Instance: crea DNS record en Cloudflare (CNAME proxied), crea Route YARP y opcionalmente un Monitor HTTP. Cada paso devuelve su propio status.")]
     public async Task<object> AttachDomainAsync(
         [Description("ID de la Instance (formato 'ins_...').")] string instanceId,
         [Description("Hostname público (FQDN).")] string hostname,
         [Description("ID interno de la zona Cloudflare (formato 'cfz_...'). Si null, se intenta resolver por sufijo del hostname.")] string? cloudflareZoneId,
         [Description("Si true, crea también un monitor HTTP para el hostname.")] bool createMonitor,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.CloudflareWrite))
         {
             return McpResponses.InsufficientScope(McpScopes.CloudflareWrite);
+        }
+        if (dryRun)
+        {
+            return await McpDryRun.PlanAsync(
+                mediator.Send(new Aethra.Modules.Projects.UseCases.Instances.Queries.GetInstanceByIdQuery(instanceId), ct),
+                "aethra_attach_domain (DNS + ruta + monitor)",
+                i => new
+                {
+                    instanceId,
+                    instance = i.slug,
+                    hostname,
+                    cloudflareZoneId = cloudflareZoneId ?? "(se resuelve por el sufijo del hostname)",
+                    creates = new { dnsRecord = "CNAME proxied en Cloudflare", route = "ruta en el proxy", monitor = createMonitor },
+                }).ConfigureAwait(false);
         }
         var cmd = new AttachDomainCommand(instanceId, hostname, cloudflareZoneId, createMonitor);
         var result = await mediator.Send(cmd, ct).ConfigureAwait(false);
@@ -153,8 +192,7 @@ public sealed class CloudflareTools(IMediator mediator, IMcpCallerContext caller
 
     [McpServerTool(Name = "aethra_register_tunnel", Destructive = true, Idempotent = true, OpenWorld = false)]
     [RequiresScope(McpScopes.CloudflareWrite)]
-    [Description("Registra (o actualiza) el Cloudflare Tunnel gestionado: guarda el API token cifrado y la VM del connector. Verifica el token contra el API real."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+    [Description("Registra (o actualiza) el Cloudflare Tunnel gestionado: guarda el API token cifrado y la VM del connector. Verifica el token contra el API real.")]
     public async Task<object> RegisterTunnelAsync(
         [Description("Account ID de Cloudflare (hex 32).")] string accountId,
         [Description("UUID del túnel.")] string tunnelId,
@@ -164,7 +202,8 @@ public sealed class CloudflareTools(IMediator mediator, IMcpCallerContext caller
         [Description("Servicio Aethra (default http://localhost:5080).")] string? aethraService,
         [Description("Servicio catch-all (default https://localhost:443).")] string? fallbackService,
         [Description("Modo opcional: central_proxy | direct. Null = central_proxy.")] string? mode,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.CloudflareWrite))
         {
@@ -176,6 +215,24 @@ public sealed class CloudflareTools(IMediator mediator, IMcpCallerContext caller
             return McpResponses.FromError(parsedMode.Error);
         }
 
+        if (dryRun)
+        {
+            return await McpDryRun.PlanAsync(
+                mediator.Send(new GetTunnelQuery(tunnelId), ct),
+                "POST /api/cloudflare/tunnel",
+                t => new
+                {
+                    action = t is null ? "registra el túnel" : "actualiza el túnel y reemplaza su token",
+                    accountId,
+                    tunnelId,
+                    name,
+                    targetVmId,
+                    aethraService,
+                    fallbackService,
+                    mode,
+                    note = "el token no se verifica contra Cloudflare en la simulación",
+                }).ConfigureAwait(false);
+        }
         var r = await mediator.Send(new RegisterTunnelCommand(
             accountId, tunnelId, name, apiToken, aethraService, fallbackService, true, targetVmId,
             parsedMode.Value), ct).ConfigureAwait(false);
@@ -184,13 +241,27 @@ public sealed class CloudflareTools(IMediator mediator, IMcpCallerContext caller
 
     [McpServerTool(Name = "aethra_promote_tunnel_remote", Destructive = true, Idempotent = true, OpenWorld = false)]
     [RequiresScope(McpScopes.CloudflareWrite)]
-    [Description("Promueve la config del túnel a gestión remota (source=cloudflare) re-publicando el ingress actual. Paso previo al connector con token."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
-    public async Task<object> PromoteTunnelRemoteAsync(CancellationToken ct)
+    [Description("Promueve la config del túnel a gestión remota (source=cloudflare) re-publicando el ingress actual. Paso previo al connector con token.")]
+    public async Task<object> PromoteTunnelRemoteAsync(
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.CloudflareWrite))
         {
             return McpResponses.InsufficientScope(McpScopes.CloudflareWrite);
+        }
+        if (dryRun)
+        {
+            var tunnel = await mediator.Send(new GetTunnelQuery(), ct).ConfigureAwait(false);
+            if (tunnel.IsFailure)
+            {
+                return McpResponses.FromError(tunnel.Error);
+            }
+            return tunnel.Value is null
+                ? McpResponses.FromError(Error.NotFound("tunnel.none", "No hay túnel gestionado registrado."))
+                : McpResponses.DryRun(
+                    "POST /api/cloudflare/tunnel/promote-remote",
+                    new { tunnel.Value.TunnelId, tunnel.Value.Name, action = "republica el ingress actual con source=cloudflare", ingress = tunnel.Value.Ingress });
         }
         var r = await mediator.Send(new PromoteTunnelRemoteCommand(), ct).ConfigureAwait(false);
         return r.IsSuccess ? McpResponses.Ok(new { rules = r.Value, source = "cloudflare" }) : McpResponses.FromError(r.Error);
@@ -198,14 +269,14 @@ public sealed class CloudflareTools(IMediator mediator, IMcpCallerContext caller
 
     [McpServerTool(Name = "aethra_ensure_tunnel_hostname", Destructive = false, Idempotent = true, OpenWorld = false)]
     [RequiresScope(McpScopes.CloudflareWrite)]
-    [Description("Asegura una regla de ingress para el hostname → servicio de Aethra, sin reiniciar el túnel (cero blip). Idempotente."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+    [Description("Asegura una regla de ingress para el hostname → servicio de Aethra, sin reiniciar el túnel (cero blip). Idempotente.")]
     public async Task<object> EnsureTunnelHostnameAsync(
         [Description("Hostname (FQDN) a enrutar al proxy de Aethra.")] string hostname,
         [Description("UUID del túnel. Null = túnel CentralProxy histórico.")] string? tunnelId,
         [Description("Modo opcional: central_proxy | direct.")] string? mode,
         [Description("Servicio de ingress opcional. Null = AethraService del túnel.")] string? service,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.CloudflareWrite))
         {
@@ -218,10 +289,13 @@ public sealed class CloudflareTools(IMediator mediator, IMcpCallerContext caller
             return McpResponses.FromError(dnsTarget.Error);
         }
 
-        var r = await mediator.Send(new EnsureTunnelHostnameCommand(normalizedHost, tunnelId, service), ct).ConfigureAwait(false);
-        if (r.IsFailure)
+        if (!dryRun)
         {
-            return McpResponses.FromError(r.Error);
+            var r = await mediator.Send(new EnsureTunnelHostnameCommand(normalizedHost, tunnelId, service), ct).ConfigureAwait(false);
+            if (r.IsFailure)
+            {
+                return McpResponses.FromError(r.Error);
+            }
         }
 
         var zones = await mediator.Send(new ListZonesQuery(), ct).ConfigureAwait(false);
@@ -266,6 +340,20 @@ public sealed class CloudflareTools(IMediator mediator, IMcpCallerContext caller
                 $"Ya existe un record {existing.Type} para '{normalizedHost}'."));
         }
 
+        if (dryRun)
+        {
+            return McpResponses.DryRun(
+                "POST /api/cloudflare/tunnel/ensure-hostname",
+                new
+                {
+                    hostname = normalizedHost,
+                    tunnelId,
+                    ingress = "asegurar la regla del hostname",
+                    dns = existing is null ? "crear CNAME" : "dejar el CNAME existente apuntando al túnel",
+                    current = existing is null ? null : new { existing.Type, existing.Content, existing.Ttl, existing.Proxied },
+                    target = tunnelCname,
+                });
+        }
         string dnsStatus;
         if (existing is null)
         {
@@ -306,13 +394,13 @@ public sealed class CloudflareTools(IMediator mediator, IMcpCallerContext caller
 
     [McpServerTool(Name = "aethra_remove_tunnel_hostname", Destructive = true, Idempotent = true, OpenWorld = false)]
     [RequiresScope(McpScopes.CloudflareWrite)]
-    [Description("Quita la(s) regla(s) de ingress de un hostname del túnel (sin reiniciar)."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+    [Description("Quita la(s) regla(s) de ingress de un hostname del túnel (sin reiniciar).")]
     public async Task<object> RemoveTunnelHostnameAsync(
         [Description("Hostname (FQDN) a quitar.")] string hostname,
         [Description("UUID del túnel. Null = túnel CentralProxy histórico.")] string? tunnelId,
         [Description("Modo opcional: central_proxy | direct.")] string? mode,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.CloudflareWrite))
         {
@@ -330,19 +418,32 @@ public sealed class CloudflareTools(IMediator mediator, IMcpCallerContext caller
                 "tunnelId es obligatorio para quitar hostnames de un túnel Direct."));
         }
 
+        if (dryRun)
+        {
+            return await McpDryRun.PlanAsync(
+                mediator.Send(new GetTunnelQuery(tunnelId), ct),
+                "POST /api/cloudflare/tunnel/remove-hostname",
+                t => new
+                {
+                    hostname,
+                    tunnelId = t?.TunnelId,
+                    // Vacío: no hay reglas para ese host, o Cloudflare no dejó leer el ingress.
+                    rulesToRemove = t?.Ingress.Where(r => string.Equals(r.Hostname, hostname.Trim(), StringComparison.OrdinalIgnoreCase)) ?? [],
+                }).ConfigureAwait(false);
+        }
         var r = await mediator.Send(new RemoveTunnelHostnameCommand(hostname, tunnelId), ct).ConfigureAwait(false);
         return r.IsSuccess ? McpResponses.Ok(new { hostname, status = "removed" }) : McpResponses.FromError(r.Error);
     }
 
     [McpServerTool(Name = "aethra_deploy_tunnel_connector", Destructive = false, Idempotent = true, OpenWorld = false)]
     [RequiresScope(McpScopes.CloudflareWrite)]
-    [Description("Despliega el connector cloudflared como contenedor gestionado en la VM del túnel (flip a remoto, cero SSH). Corre en background."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+    [Description("Despliega el connector cloudflared como contenedor gestionado en la VM del túnel (flip a remoto, cero SSH). Corre en background.")]
     public async Task<object> DeployTunnelConnectorAsync(
         [Description("VM (vm_...) destino. Si null, usa la TargetVmId del túnel.")] string? vmId,
         [Description("UUID del túnel. Opcional; se usa para resolver su TargetVmId si es Direct.")] string? tunnelId,
         [Description("Modo opcional: central_proxy | direct.")] string? mode,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.CloudflareWrite))
         {
@@ -359,6 +460,12 @@ public sealed class CloudflareTools(IMediator mediator, IMcpCallerContext caller
             resolvedVmId = tunnel.Value?.TargetVmId ?? resolvedVmId;
         }
 
+        if (dryRun)
+        {
+            return McpResponses.DryRun(
+                "POST /api/cloudflare/tunnel/connector/deploy",
+                new { vmId = resolvedVmId, tunnelId, action = "despliega el contenedor cloudflared en background; vmId null = la VM del túnel" });
+        }
         await mediator.Publish(new TunnelConnectorDeployRequestedIntegrationEvent(resolvedVmId, "mcp"), ct).ConfigureAwait(false);
         return McpResponses.Ok(new { status = "queued", vmId = resolvedVmId, note = "Connector desplegándose en background." });
     }

@@ -50,7 +50,7 @@ public sealed class IdentityTools(
                 plan: new { email, displayName, roleSlugs },
                 nextActions: [new McpResponses.NextAction(
                     Tool: "aethra_create_user",
-                    Why: "Re-ejecutá sin dry_run para crear el user.",
+                    Why: "Re-ejecutá sin dryRun para crear el user.",
                     SuggestedArgs: new { email, password = "***", role_slugs = roleSlugs, display_name = displayName })]);
         }
 
@@ -125,7 +125,7 @@ public sealed class IdentityTools(
                 plan: new { userId, current_roles = target.Roles.Select(r => r.Slug), new_roles = newSlugs },
                 nextActions: [new McpResponses.NextAction(
                     Tool: "aethra_assign_role",
-                    Why: "Re-ejecutá sin dry_run para aplicar el cambio.",
+                    Why: "Re-ejecutá sin dryRun para aplicar el cambio.",
                     SuggestedArgs: new { user_id = userId, role_slug = roleSlug })]);
         }
 

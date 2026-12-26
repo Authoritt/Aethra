@@ -120,7 +120,7 @@ public sealed class McpScopeGrantAuthorizationTests
             "create-role" => identityTools.CreateCustomRoleAsync(
                 "root", "Root", [ApiKey.AdminScope], false, CancellationToken.None),
             "update-role" => adminTools.UpdateRoleAsync(
-                "rol_root", "Root", [ApiKey.AdminScope], CancellationToken.None),
+                "rol_root", "Root", [ApiKey.AdminScope], ct: CancellationToken.None),
             "assign-role" => identityTools.AssignRoleAsync(
                 "usr_target", "admin", false, CancellationToken.None),
             "create-user" => identityTools.CreateUserAsync(

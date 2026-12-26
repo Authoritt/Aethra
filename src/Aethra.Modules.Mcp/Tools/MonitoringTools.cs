@@ -68,8 +68,7 @@ public sealed class MonitoringTools(IMediator mediator, IMcpCallerContext caller
     [RequiresScope(McpScopes.MonitoringWrite)]
     [Description("Crea un monitor HTTP que chequea periódicamente un endpoint y marca Up/Down/Degraded. "
         + "Devuelve el detalle (redactado). Para headers de autenticación personalizados, configurá el monitor "
-        + "luego vía la UI/REST (esta tool no los recibe)."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + "luego vía la UI/REST (esta tool no los recibe).")]
     public async Task<object> CreateAsync(
         [Description("Slug único (lowercase, a-z 0-9 -).")] string slug,
         [Description("Nombre display human-readable.")] string name,
@@ -81,11 +80,18 @@ public sealed class MonitoringTools(IMediator mediator, IMcpCallerContext caller
         [Description("Body a enviar (sólo para POST). Opcional.")] string? bodyTemplate,
         [Description("Instance asociada (opcional, 'ins_...').")] string? instanceId,
         [Description("Project asociado (opcional, 'prj_...').")] string? projectId,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.MonitoringWrite))
         {
             return McpResponses.InsufficientScope(McpScopes.MonitoringWrite);
+        }
+        if (dryRun)
+        {
+            return McpResponses.DryRun(
+                "POST /api/monitors",
+                new { slug, name, url, httpMethod = string.IsNullOrWhiteSpace(httpMethod) ? "GET" : httpMethod, expectedStatusCodes, intervalSec, timeoutMs, hasBodyTemplate = bodyTemplate is not null, instanceId, projectId });
         }
         var cmd = new CreateMonitorCommand(
             Slug: slug,
@@ -106,15 +112,22 @@ public sealed class MonitoringTools(IMediator mediator, IMcpCallerContext caller
     [McpServerTool(Name = "aethra_enable_monitor", Destructive = false, Idempotent = true, OpenWorld = false)]
     [RequiresScope(McpScopes.MonitoringWrite)]
     [Description("Activa un monitor HTTP: vuelve a programarse y a chequear el endpoint en su intervalo. "
-        + "Idempotente (activar uno ya activo es no-op). Confirma el estado; NO devuelve headers ni body del check."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + "Idempotente (activar uno ya activo es no-op). Confirma el estado; NO devuelve headers ni body del check.")]
     public async Task<object> EnableAsync(
         [Description("ID del monitor (formato 'mon_...').")] string monitorId,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.MonitoringWrite))
         {
             return McpResponses.InsufficientScope(McpScopes.MonitoringWrite);
+        }
+        if (dryRun)
+        {
+            return await McpDryRun.PlanAsync(
+                mediator.Send(new GetMonitorByIdQuery(monitorId), ct),
+                $"POST /api/monitors/{monitorId}/enable",
+                m => new { monitorId, name = m.Name, current = new { isEnabled = m.IsEnabled }, requested = new { isEnabled = true } }).ConfigureAwait(false);
         }
         var result = await mediator.Send(new EnableMonitorCommand(monitorId), ct).ConfigureAwait(false);
         return result.IsSuccess ? OkMonitorState(result.Value) : McpResponses.FromError(result.Error);
@@ -123,15 +136,22 @@ public sealed class MonitoringTools(IMediator mediator, IMcpCallerContext caller
     [McpServerTool(Name = "aethra_disable_monitor", Destructive = false, Idempotent = true, OpenWorld = false)]
     [RequiresScope(McpScopes.MonitoringWrite)]
     [Description("Desactiva un monitor HTTP: deja de chequear el endpoint y de emitir alertas (queda en disabled). "
-        + "Idempotente. Útil para silenciar durante mantenimientos. Confirma el estado; NO devuelve headers ni body."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + "Idempotente. Útil para silenciar durante mantenimientos. Confirma el estado; NO devuelve headers ni body.")]
     public async Task<object> DisableAsync(
         [Description("ID del monitor (formato 'mon_...').")] string monitorId,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.MonitoringWrite))
         {
             return McpResponses.InsufficientScope(McpScopes.MonitoringWrite);
+        }
+        if (dryRun)
+        {
+            return await McpDryRun.PlanAsync(
+                mediator.Send(new GetMonitorByIdQuery(monitorId), ct),
+                $"POST /api/monitors/{monitorId}/disable",
+                m => new { monitorId, name = m.Name, current = new { isEnabled = m.IsEnabled }, requested = new { isEnabled = false } }).ConfigureAwait(false);
         }
         var result = await mediator.Send(new DisableMonitorCommand(monitorId), ct).ConfigureAwait(false);
         return result.IsSuccess ? OkMonitorState(result.Value) : McpResponses.FromError(result.Error);
@@ -141,15 +161,22 @@ public sealed class MonitoringTools(IMediator mediator, IMcpCallerContext caller
     [RequiresScope(McpScopes.MonitoringWrite)]
     [Description("Fuerza un chequeo on-demand de un monitor HTTP AHORA (sin esperar al intervalo): hace la request al "
         + "endpoint, registra el resultado y puede actualizar el status del monitor. Devuelve el check: status, "
-        + "http_status_code, latency_ms, error y un snippet de la respuesta. Útil para revalidar tras un fix."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + "http_status_code, latency_ms, error y un snippet de la respuesta. Útil para revalidar tras un fix.")]
     public async Task<object> TriggerCheckAsync(
         [Description("ID del monitor a chequear (formato 'mon_...').")] string monitorId,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.MonitoringWrite))
         {
             return McpResponses.InsufficientScope(McpScopes.MonitoringWrite);
+        }
+        if (dryRun)
+        {
+            return await McpDryRun.PlanAsync(
+                mediator.Send(new GetMonitorByIdQuery(monitorId), ct),
+                $"POST /api/monitors/{monitorId}/trigger",
+                m => new { monitorId, name = m.Name, request = $"{m.HttpMethod} {McpDryRun.WithoutUserInfo(m.Url)}", action = "hace la petición, guarda el resultado y puede cambiar el estado del monitor" }).ConfigureAwait(false);
         }
         var result = await mediator.Send(new TriggerMonitorCheckCommand(monitorId), ct).ConfigureAwait(false);
         return result.IsSuccess ? McpResponses.Ok(result.Value) : McpResponses.FromError(result.Error);
@@ -159,15 +186,22 @@ public sealed class MonitoringTools(IMediator mediator, IMcpCallerContext caller
     [RequiresScope(McpScopes.MonitoringWrite)]
     [Description("Elimina permanentemente un monitor HTTP y su historial de checks. Útil para quitar monitores "
         + "obsoletos o falsos-positivos (ej. hostnames que ya no existen). Para silenciar temporalmente sin perder "
-        + "el histórico, preferí aethra_disable_monitor."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + "el histórico, preferí aethra_disable_monitor.")]
     public async Task<object> DeleteAsync(
         [Description("ID del monitor a eliminar (formato 'mon_...').")] string monitorId,
-        CancellationToken ct)
+        [Description(McpDryRun.Param)] bool dryRun = false,
+        CancellationToken ct = default)
     {
         if (!caller.HasScope(McpScopes.MonitoringWrite))
         {
             return McpResponses.InsufficientScope(McpScopes.MonitoringWrite);
+        }
+        if (dryRun)
+        {
+            return await McpDryRun.PlanAsync(
+                mediator.Send(new GetMonitorByIdQuery(monitorId), ct),
+                $"DELETE /api/monitors/{monitorId}",
+                m => new { monitorId, slug = m.Slug, name = m.Name, status = m.Status, action = "borra el monitor y su historial de checks" }).ConfigureAwait(false);
         }
         var result = await mediator.Send(new DeleteMonitorCommand(monitorId), ct).ConfigureAwait(false);
         return result.IsSuccess

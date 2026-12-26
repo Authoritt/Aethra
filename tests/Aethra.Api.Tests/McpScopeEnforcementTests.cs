@@ -2,6 +2,8 @@ using System.Data.Common;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Aethra.Modules.Cloudflare.UseCases.Zones.Queries;
 using Aethra.Modules.Identity.Domain;
@@ -211,7 +213,7 @@ public sealed class McpScopeEnforcementTests(McpScopeFactory factory) : IClassFi
     }
 }
 
-public sealed class McpScopeFactory : AethraApiFactory
+public class McpScopeFactory : AethraApiFactory
 {
     private const string Secret = "aethra_test_key_for_mcp_scope_enforcement_0123456789";
     private readonly IApiKeyRepository _keys = Substitute.For<IApiKeyRepository>();
@@ -236,11 +238,21 @@ public sealed class McpScopeFactory : AethraApiFactory
             services.AddSingleton(Mediator);
             services.RemoveAll<IApiKeyRepository>();
             services.AddSingleton(_keys);
+            // Argon2id (32 MB) en cada petición haría durar minutos a las clases que recorren todas las tools.
+            services.RemoveAll<IApiKeyHasher>();
+            services.AddSingleton<IApiKeyHasher, FastHasher>();
             services.AddScopeEnforcedTools([typeof(McpScopeEnforcementTests.ProbeTools)]);
             // El handler anota LastUsedAt en cada petición y tolera que falle. Sin esto, cada anotación
             // reintentaría contra un puerto cerrado y la clase tardaría minutos.
             services.ConfigureDbContext<IdentityDbContext>(o => o.AddInterceptors(new NoDatabase()));
         });
+    }
+
+    private sealed class FastHasher : IApiKeyHasher
+    {
+        public byte[] Hash(string plain) => SHA256.HashData(Encoding.UTF8.GetBytes(plain));
+
+        public bool Verify(string plain, byte[] expectedHash) => Hash(plain).SequenceEqual(expectedHash);
     }
 
     private sealed class NoDatabase : DbConnectionInterceptor
@@ -282,8 +294,11 @@ internal sealed class McpSession(HttpClient client) : IDisposable
         });
 
     public async Task<IReadOnlyList<string>> ListToolsAsync()
-        => [.. (await SendAsync("tools/list", new { })).GetProperty("tools").EnumerateArray()
-            .Select(t => t.GetProperty("name").GetString()!)];
+        => [.. (await DescribeToolsAsync()).Select(t => t.GetProperty("name").GetString()!)];
+
+    /// <summary>Las tools tal como las ve el agente: nombre, descripción, esquema y anotaciones.</summary>
+    public async Task<IReadOnlyList<JsonElement>> DescribeToolsAsync()
+        => [.. (await SendAsync("tools/list", new { })).GetProperty("tools").EnumerateArray()];
 
     /// <summary>El JSON que devolvió la tool; si no devolvió JSON (error del SDK), su texto.</summary>
     public async Task<JsonElement> CallAsync(string tool, object? arguments = null)
