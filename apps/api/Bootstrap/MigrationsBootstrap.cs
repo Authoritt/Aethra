@@ -27,6 +27,14 @@ public interface IMonitorUrlBackfillStep
 }
 
 /// <summary>
+/// Permite interceptar o sustituir la ejecución del backfill de recovery codes (p. ej. en pruebas).
+/// </summary>
+public interface IRecoveryCodesBackfillStep
+{
+    Task ExecuteAsync(IServiceProvider services, CancellationToken cancellationToken = default);
+}
+
+/// <summary>
 /// Permite interceptar o sustituir la ejecución del sembrado de identidad (p. ej. en pruebas).
 /// </summary>
 public interface IIdentitySeedStep
@@ -85,11 +93,6 @@ public static class MigrationsBootstrap
         // F11.1 / Issue #21: tras migrar, asegurar los 3 roles builtin + el user admin si la BD está vacía.
         // Idempotente — si ya existe el admin solo se confirman los roles builtin.
         await services.SeedIdentityAsync().ConfigureAwait(false);
-
-        // GH #91: migrar códigos de recuperación legacy (cifrado reversible) a hashes one-way (Argon2id).
-        var identityDb = sp.GetRequiredService<IdentityDbContext>();
-        var codec = sp.GetRequiredService<ITotpSecretCodec>();
-        await RecoveryCodesHashBackfill.BackfillAsync(identityDb, codec, logger).ConfigureAwait(false);
     }
 
     public const string SeedIdentityConfigKey = "Aethra:SeedIdentityOnStart";
@@ -154,5 +157,40 @@ public static class MigrationsBootstrap
         var db = sp.GetRequiredService<MonitoringDbContext>();
 
         await MonitorUrlBackfill.BackfillIfMigrationAppliedAsync(db, logger, cancellationToken).ConfigureAwait(false);
+    }
+
+    public const string RecoveryCodesBackfillConfigKey = "Aethra:RecoveryCodesBackfillOnStart";
+    public const bool RecoveryCodesBackfillDefault = true;
+
+    /// <summary>
+    /// Indica si se debe ejecutar al arrancar el backfill de recovery codes. Por defecto es true, también
+    /// cuando las migraciones las aplica un pipeline externo; se desactiva en tests sin BD.
+    /// </summary>
+    public static bool ShouldApplyRecoveryCodesBackfill(IConfiguration configuration)
+        => configuration.GetValue(RecoveryCodesBackfillConfigKey, RecoveryCodesBackfillDefault);
+
+    /// <summary>
+    /// GH #91 / #134: migra códigos de recuperación legacy (cifrado reversible) a hashes one-way (Argon2id),
+    /// después de que el pipeline externo o este proceso haya aplicado las migraciones de Identity.
+    /// </summary>
+    public static async Task ApplyRecoveryCodesBackfillAsync(
+        this IServiceProvider services,
+        CancellationToken cancellationToken = default)
+    {
+        var step = services.GetService<IRecoveryCodesBackfillStep>();
+        if (step is not null)
+        {
+            await step.ExecuteAsync(services, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        using var scope = services.CreateScope();
+        var sp = scope.ServiceProvider;
+        var logger = sp.GetRequiredService<ILoggerFactory>().CreateLogger("Migrations");
+        var db = sp.GetRequiredService<IdentityDbContext>();
+        var codec = sp.GetRequiredService<ITotpSecretCodec>();
+
+        await RecoveryCodesHashBackfill.BackfillIfSchemaCurrentAsync(db, codec, logger, cancellationToken)
+            .ConfigureAwait(false);
     }
 }

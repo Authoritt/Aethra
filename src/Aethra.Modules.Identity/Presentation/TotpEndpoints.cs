@@ -20,6 +20,12 @@ namespace Aethra.Modules.Identity.Presentation;
 /// </summary>
 public static class TotpEndpoints
 {
+    /// <summary>
+    /// GH #134 — politica del limitador de <c>/disable</c> y <c>/regenerate-recovery-codes</c>: verificar un
+    /// recovery code cuesta hasta 10 hashes Argon2id (20 durante la migracion perezosa). La registra el host.
+    /// </summary>
+    public const string TotpSensitiveRateLimitPolicy = "aethra-totp-sensitive";
+
     public static IEndpointRouteBuilder MapTotpEndpoints(this IEndpointRouteBuilder app)
     {
         var totp = app.MapGroup("/api/identity/me/totp")
@@ -86,6 +92,7 @@ public static class TotpEndpoints
             await ReissueOwnCookieAsync(http, uid, ct);
             return Results.NoContent();
         })
+        .RequireRateLimiting(TotpSensitiveRateLimitPolicy)
         .WithName("DisableTotp");
 
         // POST /regenerate-recovery-codes — genera nuevos 10 recovery codes.
@@ -102,6 +109,7 @@ public static class TotpEndpoints
                 ? Results.Ok(new { recovery_codes = r.Value.RecoveryCodes })
                 : MapError(r.Error);
         })
+        .RequireRateLimiting(TotpSensitiveRateLimitPolicy)
         .WithName("RegenerateRecoveryCodes");
 
         return app;

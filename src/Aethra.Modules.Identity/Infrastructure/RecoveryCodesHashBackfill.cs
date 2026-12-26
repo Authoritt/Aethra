@@ -14,6 +14,31 @@ public static class RecoveryCodesHashBackfill
     // ASCII "AETHRA", seguido de 0x0091, como clave estable de PostgreSQL advisory lock.
     private const long AdvisoryLockKey = 0x4145544852410091;
 
+    public static readonly EventId SkippedPendingMigrations = new(13402, "RecoveryCodesBackfillSkipped");
+
+    /// <summary>
+    /// GH #134: ejecuta el backfill solo si el esquema de Identity está al día. Con migraciones pendientes
+    /// (pipeline externo que aún no migró) leer <c>User</c> pediría columnas inexistentes y tumbaría el arranque.
+    /// </summary>
+    public static async Task<int> BackfillIfSchemaCurrentAsync(
+        IdentityDbContext db,
+        ITotpSecretCodec codec,
+        ILogger logger,
+        CancellationToken ct = default)
+    {
+        var pending = (await db.Database.GetPendingMigrationsAsync(ct).ConfigureAwait(false)).ToList();
+        if (pending.Count > 0)
+        {
+            logger.LogWarning(SkippedPendingMigrations,
+                "Backfill de recovery codes omitido: Identity tiene {Count} migraciones pendientes ({Migrations}). "
+                + "Se ejecutará en el próximo arranque con el esquema al día.",
+                pending.Count, string.Join(", ", pending));
+            return 0;
+        }
+
+        return await BackfillAsync(db, codec, logger, ct).ConfigureAwait(false);
+    }
+
     public static async Task<int> BackfillAsync(
         IdentityDbContext db,
         ITotpSecretCodec codec,
