@@ -172,6 +172,8 @@ only loopback and that exact address may use `Host: localhost`, skip the login l
 Compose brings up four containers: the central API, the Next.js panel, Postgres, and a local image
 registry the build pipeline pushes to. The **satellite is deliberately not one of them** — it belongs
 on each machine you want Aethra to manage, and you install it from the UI once the central is up.
+Before the first install, set `AETHRA_CENTRAL_PUBLIC_URL` in `.env` (`Aethra__CentralPublicUrl` outside compose)
+to the URL those machines use to reach the central. Installs are refused while it is missing or points to localhost.
 
 Two things worth knowing before you point this at anything real:
 

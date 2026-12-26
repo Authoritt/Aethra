@@ -22,7 +22,9 @@ public sealed class SshHostKeyHandlerTests
     private readonly FakeClock _clock = new(DateTimeOffset.UtcNow);
     private readonly FakeJobQueue _queue = new();
     private readonly FakeCodec _codec = new();
-    private readonly IConfiguration _config = new ConfigurationBuilder().Build();
+    private readonly IConfiguration _config = new ConfigurationBuilder()
+        .AddInMemoryCollection([new("Aethra:CentralPublicUrl", "https://aethra.example.com")])
+        .Build();
 
     private static VmsDbContext CreateDb()
     {
