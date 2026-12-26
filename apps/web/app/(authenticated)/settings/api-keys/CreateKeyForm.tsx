@@ -51,7 +51,6 @@ export function CreateKeyForm() {
   const [scopes, setScopes] = useState<string[]>([]);
   const [scopesTouched, setScopesTouched] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [createdAtMs] = useState(() => Date.now());
 
   const today = useMemo(() => new Date().toISOString().slice(0, 10), []);
 
@@ -80,14 +79,16 @@ export function CreateKeyForm() {
             if (!values.customDate) return false;
             const d = new Date(values.customDate);
             if (Number.isNaN(d.getTime())) return false;
-            return d.getTime() > createdAtMs;
+            // Se lee la hora al validar, no al montar: el formulario puede quedar abierto
+            // hasta que la fecha elegida ya paso (#110).
+            return d.getTime() > Date.now();
           },
           {
             message: t("validation_future"),
             path: ["customDate"],
           },
         ),
-    [createdAtMs, t],
+    [t],
   );
 
   type FormValues = z.infer<typeof schema>;
