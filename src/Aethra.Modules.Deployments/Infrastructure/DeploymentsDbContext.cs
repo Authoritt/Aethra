@@ -35,6 +35,9 @@ public sealed class DeploymentsDbContext(DbContextOptions<DeploymentsDbContext> 
     public DbSet<Domain.Deployment.Deployment> Deployments => Set<Domain.Deployment.Deployment>();
     public DbSet<DeploymentLogEntry> DeploymentLogs => Set<DeploymentLogEntry>();
 
+    // #96 — entregas ya vistas del webhook de git
+    public DbSet<Webhooks.WebhookDelivery> WebhookDeliveries => Set<Webhooks.WebhookDelivery>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
@@ -42,5 +45,6 @@ public sealed class DeploymentsDbContext(DbContextOptions<DeploymentsDbContext> 
         modelBuilder.ApplyConfiguration(new BuildLogEntryConfiguration());
         modelBuilder.ApplyConfiguration(new DeploymentConfiguration());
         modelBuilder.ApplyConfiguration(new DeploymentLogEntryConfiguration());
+        modelBuilder.ApplyConfiguration(new Webhooks.WebhookDeliveryConfiguration());
     }
 }
