@@ -82,6 +82,10 @@ services:
       # Wire the public UI origin into the API CORS policy (#87).
       # Allows authenticated browser API requests for remote/LAN/public setups.
       Cors__AllowedOrigins__0: ${AETHRA_PUBLIC_WEB_URL:-http://localhost:3000}
+      # URL the managed VMs use to reach this API (#35). No default on purpose:
+      # localhost would mean the VM itself, so installing a satellite is refused
+      # until this is set.
+      Aethra__CentralPublicUrl: ${AETHRA_CENTRAL_PUBLIC_URL:-}
     ports:
       - "${AETHRA_API_PORT:-5080}:5080"
     volumes:

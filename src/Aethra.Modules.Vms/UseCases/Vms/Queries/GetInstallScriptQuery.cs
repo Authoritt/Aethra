@@ -50,23 +50,18 @@ internal sealed class GetInstallScriptHandler(
         {
             return Error.Validation("vm.invalid_runtime", "ContainerRuntime debe ser 'docker' o 'podman'.");
         }
+        var centralUrl = CentralPublicUrl.Resolve(configuration);
+        if (centralUrl.IsFailure)
+        {
+            return centralUrl.Error;
+        }
+
         var token = vm.RotateToken(clock.UtcNow);
         await db.SaveChangesAsync(ct);
 
-        var centralUrl = ResolveCentralUrl(configuration);
-        var opts = new InstallOptions(centralUrl, token, runtime, request.InstallContainerRuntime);
+        var opts = new InstallOptions(centralUrl.Value, token, runtime, request.InstallContainerRuntime);
         var script = ScriptBuilder.Build(opts);
         var lines = script.Split(' ');
         return new InstallScriptDto(script, lines, token);
-    }
-
-    private static string ResolveCentralUrl(IConfiguration configuration)
-    {
-        var explicitUrl = configuration["Aethra:CentralPublicUrl"];
-        if (!string.IsNullOrWhiteSpace(explicitUrl))
-        {
-            return explicitUrl.TrimEnd('/');
-        }
-        return "http://localhost:5000";
     }
 }

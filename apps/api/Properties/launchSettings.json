@@ -9,7 +9,9 @@
       "environmentVariables": {
         "ASPNETCORE_ENVIRONMENT": "Development",
         "Identity__AllowBootstrapLogin": "true",
-        "Identity__AdminPasswordSeed": "aethra-dev"
+        "Identity__AdminPasswordSeed": "aethra-dev",
+        "Aethra__CentralPublicUrl": "http://localhost:5080",
+        "Aethra__AllowLoopbackCentralUrl": "true"
       }
     },
     "https": {
@@ -20,7 +22,9 @@
       "environmentVariables": {
         "ASPNETCORE_ENVIRONMENT": "Development",
         "Identity__AllowBootstrapLogin": "true",
-        "Identity__AdminPasswordSeed": "aethra-dev"
+        "Identity__AdminPasswordSeed": "aethra-dev",
+        "Aethra__CentralPublicUrl": "http://localhost:5080",
+        "Aethra__AllowLoopbackCentralUrl": "true"
       }
     }
   }

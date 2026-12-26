@@ -165,10 +165,15 @@ internal sealed class AutoInstallSatelliteHandler(
                 "Sin credenciales guardadas. Provea credenciales SSH en el body.");
         }
 
+        var centralUrl = CentralPublicUrl.Resolve(configuration);
+        if (centralUrl.IsFailure)
+        {
+            return centralUrl.Error;
+        }
+
         var token = vm.RotateToken(clock.UtcNow);
-        var centralUrl = ResolveCentralUrl(configuration);
         var options = new InstallOptions(
-            CentralUrl: centralUrl,
+            CentralUrl: centralUrl.Value,
             TokenPlaintext: token,
             ContainerRuntime: request.ContainerRuntime,
             InstallContainerRuntime: request.InstallContainerRuntime,
@@ -204,17 +209,6 @@ internal sealed class AutoInstallSatelliteHandler(
             Status: "Installing",
             InstallUrl: $"/api/vms/{request.VmId}/install/status",
             StreamHub: $"/hubs/dashboard");
-    }
-
-    private static string ResolveCentralUrl(IConfiguration configuration)
-    {
-        var explicitUrl = configuration["Aethra:CentralPublicUrl"];
-        if (!string.IsNullOrWhiteSpace(explicitUrl))
-        {
-            return explicitUrl.TrimEnd('/');
-        }
-        // Fallback razonable para desarrollo.
-        return "http://localhost:5000";
     }
 }
 

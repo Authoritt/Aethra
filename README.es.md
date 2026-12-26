@@ -171,7 +171,10 @@ contenedores de la red no son de confianza.
 
 El compose levanta cuatro contenedores: el central, el panel Next.js, Postgres y un registry local al
 que empuja el pipeline de build. El **satélite no está ahí a propósito** — va en cada máquina que
-quieras que Aethra administre, y se instala desde la UI cuando el central esté arriba.
+quieras que Aethra administre, y se instala desde la UI cuando el central esté arriba. Antes de la
+primera instalación, define `AETHRA_CENTRAL_PUBLIC_URL` en `.env` (`Aethra__CentralPublicUrl` fuera del
+compose) con la URL por la que esas máquinas alcanzan al central. Mientras falte o apunte a localhost, la
+instalación se rechaza.
 
 Dos cosas que conviene saber antes de apuntar esto a algo real:
 
