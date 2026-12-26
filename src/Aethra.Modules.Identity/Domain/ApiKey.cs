@@ -164,6 +164,7 @@ public sealed class ApiKey : AggregateRoot<ApiKeyId>
         "cloudflare:write",
         "vms:read",
         "vms:write",
+        "vms:host-key:rotate",
         "notes:read",
         "notes:write",
         "proxy:read",

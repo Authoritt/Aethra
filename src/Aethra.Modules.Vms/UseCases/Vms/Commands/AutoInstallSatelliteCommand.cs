@@ -31,6 +31,9 @@ public sealed record SshCredentialsInput(
 /// Auto-instala el satélite en la VM identificada por <see cref="VmId"/>:
 /// <list type="bullet">
 /// <item>Verifica que la huella SHA256 esperada del host coincida con la registrada o sea provista explícitamente.</item>
+/// <item>Con <see cref="HostKeyRotation"/> una huella distinta de la registrada la reemplaza al aceptar la
+/// petición y queda auditada en la misma escritura (GH-137), aunque la instalación falle después: desde ese
+/// momento se confía en ese host y se le envían credenciales. Sin él, la diferencia es un conflicto.</item>
 /// <item>Si <see cref="Credentials"/> no es null, cifra y persiste para futuros reinstalls.</item>
 /// <item>Marca <c>InstallStatus = Installing</c> y encola el job en <see cref="IInstallationJobQueue"/>.</item>
 /// <item>Si <see cref="DryRun"/> es true, no encola — solo devuelve el plan.</item>
@@ -43,7 +46,7 @@ public sealed record AutoInstallSatelliteCommand(
     string ContainerRuntime,
     bool DryRun = false,
     string? ExpectedHostKeyFingerprint = null,
-    bool RotateHostKey = false) : ICommand<AutoInstallSatelliteResult>;
+    HostKeyRotationOrigin? HostKeyRotation = null) : ICommand<AutoInstallSatelliteResult>;
 
 public sealed record AutoInstallSatelliteResult(
     string VmId,
@@ -109,16 +112,18 @@ internal sealed class AutoInstallSatelliteHandler(
         // GH-33: Determinar huella esperada confiable
         var expectedFp = request.ExpectedHostKeyFingerprint ?? request.Credentials?.ExpectedHostKeyFingerprint;
         string effectiveFingerprint;
+        HostKeyRotationOrigin? rotateAs = null;
 
         if (vm.SshHostKeyFingerprint is not null)
         {
             if (expectedFp is not null && !SshHostKeyHelper.FingerprintsMatch(vm.SshHostKeyFingerprint, expectedFp))
             {
-                if (!request.RotateHostKey)
+                if (request.HostKeyRotation is null)
                 {
                     return Error.Conflict("ssh.host_key_mismatch",
                         $"La huella SSH esperada '{SshHostKeyHelper.CanonicalDisplay(expectedFp)}' no coincide con la huella ya registrada '{vm.SshHostKeyFingerprint}'. Si desea rotar la huella, indique rotateHostKey=true.");
                 }
+                rotateAs = request.HostKeyRotation;
                 effectiveFingerprint = expectedFp;
             }
             else
@@ -193,6 +198,11 @@ internal sealed class AutoInstallSatelliteHandler(
         if (request.Credentials is not null)
         {
             vm.SetSshCredentials(codec.Encode(creds), clock.UtcNow);
+        }
+        if (rotateAs is not null
+            && vm.RotateSshHostKeyFingerprint(effectiveFingerprint, rotateAs, clock.UtcNow) is { } rotation)
+        {
+            db.SshHostKeyRotations.Add(rotation);
         }
         vm.BeginInstall(clock.UtcNow);
         await db.SaveChangesAsync(cancellationToken);

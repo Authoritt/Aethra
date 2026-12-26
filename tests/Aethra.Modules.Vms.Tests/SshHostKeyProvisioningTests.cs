@@ -254,7 +254,8 @@ public sealed class SshHostKeyProvisioningTests
         resultBefore.ErrorCode.Should().Be("ssh_host_key_mismatch");
 
         // 3. El operador ejecuta rotación explícita
-        vm.RotateSshHostKeyFingerprint(FingerprintB, now.AddMinutes(5));
+        vm.RotateSshHostKeyFingerprint(FingerprintB,
+            HostKeyRotationOrigin.FromIds(null, "usr_1", HostKeyRotationOrigin.HttpSurface), now.AddMinutes(5));
         vm.SshHostKeyFingerprint.Should().Be(FingerprintB);
         vm.InstallLog.Should().Contain("host_key_rotated");
 

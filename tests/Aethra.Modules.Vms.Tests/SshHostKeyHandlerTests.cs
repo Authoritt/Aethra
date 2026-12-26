@@ -1,14 +1,18 @@
+using System.Runtime.CompilerServices;
 using Aethra.Modules.Vms.Domain;
 using Aethra.Modules.Vms.Infrastructure;
 using Aethra.Modules.Vms.Infrastructure.Provisioning;
 using Aethra.Modules.Vms.Infrastructure.Security;
 using Aethra.Modules.Vms.UseCases.Vms.Commands;
 using Aethra.Modules.Vms.UseCases.Vms.Queries;
+using Aethra.Shared.Contracts.Vms;
 using Aethra.Shared.Kernel.Primitives;
 using Aethra.Shared.Kernel.Time;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
 namespace Aethra.Modules.Vms.Tests;
@@ -18,6 +22,9 @@ public sealed class SshHostKeyHandlerTests
     private const string PinnedFp = "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU";
     private const string NewRotatedFp = "SHA256:uD34F12345678901234567890123456789012345678";
     private const string DifferentFp = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+    private static readonly HostKeyRotationOrigin InstallOrigin =
+        HostKeyRotationOrigin.FromIds(null, "usr_1", HostKeyRotationOrigin.InstallSurface);
 
     private readonly FakeClock _clock = new(DateTimeOffset.UtcNow);
     private readonly FakeJobQueue _queue = new();
@@ -105,13 +112,13 @@ public sealed class SshHostKeyHandlerTests
             InstallContainerRuntime: false,
             ContainerRuntime: "docker",
             DryRun: false,
-            ExpectedHostKeyFingerprint: DifferentFp,
-            RotateHostKey: false);
+            ExpectedHostKeyFingerprint: DifferentFp);
 
         var result = await handler.Handle(cmd, CancellationToken.None);
 
         result.IsSuccess.Should().BeFalse();
         result.Error.Code.Should().Be("ssh.host_key_mismatch");
+        (await db.SshHostKeyRotations.CountAsync()).Should().Be(0);
         _queue.EnqueuedJobs.Should().BeEmpty();
     }
 
@@ -130,13 +137,79 @@ public sealed class SshHostKeyHandlerTests
             ContainerRuntime: "docker",
             DryRun: false,
             ExpectedHostKeyFingerprint: NewRotatedFp,
-            RotateHostKey: true);
+            HostKeyRotation: InstallOrigin);
 
         var result = await handler.Handle(cmd, CancellationToken.None);
 
         result.IsSuccess.Should().BeTrue();
         _queue.EnqueuedJobs.Should().ContainSingle();
         _queue.EnqueuedJobs[0].Options.ExpectedHostKeyFingerprint.Should().Be(NewRotatedFp);
+
+        // GH-137: la rotación queda auditada y aplicada al aceptar la petición, no al terminar el install.
+        db.ChangeTracker.Clear();
+        (await db.Vms.SingleAsync()).SshHostKeyFingerprint.Should().Be(NewRotatedFp);
+        var audit = await db.SshHostKeyRotations.SingleAsync();
+        audit.VmId.Should().Be(vm.Id);
+        audit.PreviousFingerprint.Should().Be(PinnedFp);
+        audit.NewFingerprint.Should().Be(NewRotatedFp);
+        audit.ActorType.Should().Be("user");
+        audit.ActorId.Should().Be("usr_1");
+        audit.Surface.Should().Be("install");
+        audit.RotatedAt.Should().Be(_clock.UtcNow);
+    }
+
+    [Theory]
+    [InlineData(true, NewRotatedFp)]
+    [InlineData(false, PinnedFp)]
+    public async Task AutoInstall_that_does_not_change_the_pin_writes_no_audit(bool dryRun, string expectedFp)
+    {
+        using var db = CreateDb();
+        var vm = SeedVm(db, "no-rotation", pinnedFp: PinnedFp);
+        var handler = new AutoInstallSatelliteHandler(db, _clock, _codec, _queue, _config);
+        var cmd = new AutoInstallSatelliteCommand(vm.Id.ToString(),
+            new SshCredentialsInput("10.0.0.5", 22, "root", "password", "pass123"), false, "docker",
+            DryRun: dryRun, ExpectedHostKeyFingerprint: expectedFp, HostKeyRotation: InstallOrigin);
+
+        (await handler.Handle(cmd, CancellationToken.None)).IsSuccess.Should().BeTrue();
+
+        db.ChangeTracker.Clear();
+        (await db.Vms.SingleAsync()).SshHostKeyFingerprint.Should().Be(PinnedFp);
+        (await db.SshHostKeyRotations.CountAsync()).Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(null, "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU")]
+    [InlineData("SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU", "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU")]
+    [InlineData(DifferentFp, DifferentFp)]
+    public async Task Finished_install_pins_the_first_key_but_never_replaces_one_already_trusted(
+        string? pinnedWhenItFinishes, string expectedPin)
+    {
+        // El trabajo verificó PinnedFp; si entretanto el operador rotó a otra, terminar no la deshace.
+        var dbName = Guid.NewGuid().ToString("N");
+        var services = new ServiceCollection();
+        services.AddDbContext<VmsDbContext>(o => o.UseInMemoryDatabase(dbName));
+        services.AddSingleton<IClock>(_clock);
+        services.AddSingleton<IInstallProgressNotifier, NullNotifier>();
+        services.AddSingleton<ISshProvisioner>(new SucceedingProvisioner(PinnedFp));
+        await using var sp = services.BuildServiceProvider();
+        Vm vm;
+        using (var scope = sp.CreateScope())
+        {
+            vm = SeedVm(scope.ServiceProvider.GetRequiredService<VmsDbContext>(), "install-end", pinnedWhenItFinishes);
+        }
+        var queue = new SingleJobQueue(new InstallationJob(vm.Id.ToString(),
+            new InstallOptions("http://central", "token", "docker", false, PinnedFp),
+            new SshCredentials("10.0.0.5", 22, "root", SshAuthMethod.Password, "pass123")));
+        using var dispatcher = new InstallationDispatcher(queue, sp.GetRequiredService<IServiceScopeFactory>(),
+            NullLogger<InstallationDispatcher>.Instance);
+
+        await dispatcher.StartAsync(CancellationToken.None);
+        await dispatcher.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(30));
+
+        using var check = sp.CreateScope();
+        var saved = await check.ServiceProvider.GetRequiredService<VmsDbContext>().Vms.SingleAsync();
+        saved.InstallStatus.Should().Be(InstallStatus.Installed);
+        saved.SshHostKeyFingerprint.Should().Be(expectedPin);
     }
 
     [Fact]
@@ -178,7 +251,8 @@ public sealed class SshHostKeyHandlerTests
         var vm = SeedVm(db, "vm-rotate", pinnedFp: PinnedFp);
 
         var handler = new RotateVmHostKeyHandler(db, _clock);
-        var cmd = new RotateVmHostKeyCommand(vm.Id.ToString(), NewRotatedFp);
+        var cmd = new RotateVmHostKeyCommand(vm.Id.ToString(), NewRotatedFp,
+            HostKeyRotationOrigin.FromIds("apk_1", "apk_1", HostKeyRotationOrigin.McpSurface));
 
         var result = await handler.Handle(cmd, CancellationToken.None);
 
@@ -188,6 +262,24 @@ public sealed class SshHostKeyHandlerTests
         var updatedVm = await db.Vms.FindAsync(vm.Id);
         updatedVm!.SshHostKeyFingerprint.Should().Be(NewRotatedFp);
         updatedVm.InstallLog.Should().Contain("host_key_rotated");
+
+        // GH-137: repetir la misma huella no es una rotación; la auditoría sobrevive al siguiente install.
+        (await handler.Handle(cmd, CancellationToken.None)).IsSuccess.Should().BeTrue();
+        updatedVm.BeginInstall(_clock.UtcNow);
+        await db.SaveChangesAsync();
+        var audit = await new ListVmHostKeyRotationsHandler(db).Handle(
+            new ListVmHostKeyRotationsQuery(vm.Id.ToString()), CancellationToken.None);
+        audit.Value.Should().ContainSingle().Which.Should().Be(
+            new HostKeyRotationDto(PinnedFp, NewRotatedFp, "api_key", "apk_1", "mcp", _clock.UtcNow));
+    }
+
+    [Theory]
+    [InlineData("apk_1", "apk_1", "api_key", "apk_1")]
+    [InlineData("", "usr_1", "user", "usr_1")]
+    [InlineData(null, null, "bootstrap", null)]
+    public void Rotation_origin_identifies_the_actor(string? apiKeyId, string? userId, string type, string? id)
+    {
+        HostKeyRotationOrigin.FromIds(apiKeyId, userId, "http").Should().Be(new HostKeyRotationOrigin(type, id, "http"));
     }
 
     [Fact]
@@ -284,6 +376,35 @@ public sealed class SshHostKeyHandlerTests
 
         public IAsyncEnumerable<InstallationJob> ReadAllAsync(CancellationToken cancellationToken)
             => throw new NotImplementedException();
+    }
+
+    private sealed class SingleJobQueue(InstallationJob job) : IInstallationJobQueue
+    {
+        public ValueTask EnqueueAsync(InstallationJob j, CancellationToken cancellationToken)
+            => throw new NotSupportedException();
+
+        public async IAsyncEnumerable<InstallationJob> ReadAllAsync(
+            [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            await Task.CompletedTask;
+            yield return job;
+        }
+    }
+
+    private sealed class SucceedingProvisioner(string verifiedFingerprint) : ISshProvisioner
+    {
+        public Task<InstallResult> InstallSatelliteAsync(string vmId, SshCredentials creds, InstallOptions opts,
+            IProgress<string> progress, CancellationToken ct)
+            => Task.FromResult(new InstallResult(true, null, null, string.Empty, verifiedFingerprint));
+    }
+
+    private sealed class NullNotifier : IInstallProgressNotifier
+    {
+        public Task PublishLogAsync(string vmId, string line, string level, CancellationToken cancellationToken)
+            => Task.CompletedTask;
+
+        public Task PublishStatusAsync(string vmId, string status, string? errorCode, CancellationToken cancellationToken)
+            => Task.CompletedTask;
     }
 
     private sealed class FakeCodec : ISshCredentialsCodec

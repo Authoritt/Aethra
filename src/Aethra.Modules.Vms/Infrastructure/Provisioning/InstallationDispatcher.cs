@@ -122,7 +122,9 @@ public sealed class InstallationDispatcher(
         }
         if (result.Success)
         {
-            if (result.VerifiedHostKeyFingerprint is not null)
+            // Solo fija la primera huella: si entretanto se fijó o rotó a otra, reponer la de este trabajo sería
+            // una rotación sin permiso ni auditoría (GH-137).
+            if (result.VerifiedHostKeyFingerprint is not null && vm.SshHostKeyFingerprint is null)
             {
                 vm.SetSshHostKeyFingerprint(result.VerifiedHostKeyFingerprint, now);
             }

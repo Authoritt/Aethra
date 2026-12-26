@@ -34,6 +34,9 @@ internal static class McpScopes
     public const string VmsRead = "vms:read";
     public const string VmsWrite = "vms:write";
 
+    /// <summary>GH-137 — cambiar la huella SSH de confianza de una VM. <c>vms:write</c> no lo incluye.</summary>
+    public const string VmsHostKeyRotate = "vms:host-key:rotate";
+
     public const string NotesWrite = "notes:write";
 
     // F11.5 — scopes para los nuevos features expuestos via MCP.
