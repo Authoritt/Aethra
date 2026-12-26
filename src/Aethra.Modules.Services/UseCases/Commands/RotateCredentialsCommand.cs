@@ -42,6 +42,11 @@ internal sealed class RotateCredentialsHandler(
         {
             return Error.Conflict("binding.revoked", "No se pueden rotar credenciales de un binding revocado.");
         }
+        if (binding.RevokeRequestedAt is not null)
+        {
+            return Error.Conflict("binding.revocation_pending",
+                "El binding se está revocando: no se pueden rotar sus credenciales.");
+        }
         var svc = await db.ManagedServices.FirstOrDefaultAsync(s => s.Id == binding.ServiceId, cancellationToken);
         if (svc is null)
         {

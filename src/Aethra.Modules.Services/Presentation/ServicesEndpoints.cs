@@ -143,7 +143,14 @@ public static class ServicesEndpoints
         bindings.MapDelete("/{bindingId}", async (string bindingId, IMediator m, CancellationToken ct) =>
         {
             var r = await m.Send(new RevokeBindingCommand(bindingId), ct);
-            return r.IsSuccess ? Results.NoContent() : MapError(r.Error);
+            if (r.IsFailure)
+            {
+                return MapError(r.Error);
+            }
+            // 202: la petición queda guardada y reintentándose, pero la credencial puede seguir viva.
+            return r.Value.RevokedAt is not null
+                ? Results.NoContent()
+                : Results.Accepted($"/api/services/{r.Value.ServiceId}/bindings", r.Value);
         })
         .RequireAuthorization(ScopeWrite)
         .WithName("RevokeBinding");

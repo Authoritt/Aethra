@@ -69,7 +69,20 @@ internal sealed class RequiresContainerRuntimeTheoryAttribute : TheoryAttribute
         var reason = ContainerRuntime.UnavailableReason;
         if (reason is not null)
         {
-            Skip = "Requiere un runtime de contenedores para levantar redis:7-alpine — " + reason;
+            Skip = "Requiere un runtime de contenedores — " + reason;
+        }
+    }
+}
+
+/// <summary><see cref="FactAttribute"/> con el mismo criterio que <see cref="RequiresContainerRuntimeTheoryAttribute"/>.</summary>
+internal sealed class RequiresContainerRuntimeFactAttribute : FactAttribute
+{
+    public RequiresContainerRuntimeFactAttribute()
+    {
+        var reason = ContainerRuntime.UnavailableReason;
+        if (reason is not null)
+        {
+            Skip = "Requiere un runtime de contenedores — " + reason;
         }
     }
 }

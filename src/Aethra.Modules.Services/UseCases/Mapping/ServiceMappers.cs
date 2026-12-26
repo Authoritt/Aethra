@@ -65,5 +65,11 @@ internal static class ServiceMappers
         CreatedAt: b.CreatedAt,
         ProvisionedAt: b.ProvisionedAt,
         RevokedAt: b.RevokedAt,
-        LastRotatedAt: b.LastRotatedAt);
+        LastRotatedAt: b.LastRotatedAt,
+        Status: b.Status.ToWireName(),
+        RevokeRequestedAt: b.RevokeRequestedAt,
+        OperationAttempts: b.OperationAttempts,
+        NextAttemptAt: b.NextAttemptAt,
+        LastErrorCode: b.LastErrorCode,
+        LastError: b.LastError);
 }

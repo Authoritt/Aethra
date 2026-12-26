@@ -10,9 +10,16 @@ namespace Aethra.Modules.Services.Domain;
 /// los recursos y se inyectan env vars/secrets en la Instance.
 ///
 /// Las credenciales se cifran con DataProtection (purpose: "aethra-binding-creds").
+///
+/// <para>Revocar es una operación durable (GH-71): <see cref="RequestRevoke"/> guarda la intención y
+/// <see cref="Revoke"/> solo se llama cuando el servicio confirma que la credencial ya no existe. Entre
+/// medias el binding sigue ocupando su recurso y se reintenta con espera creciente.</para>
 /// </summary>
 public sealed class ServiceBinding : AggregateRoot<ServiceBindingId>
 {
+    internal const int MaxErrorCodeLength = 128;
+    internal const int MaxErrorLength = 1024;
+
     public ManagedServiceId ServiceId { get; private set; }
     public string InstanceId { get; private set; }
     public string ResourceName { get; private set; }
@@ -25,7 +32,29 @@ public sealed class ServiceBinding : AggregateRoot<ServiceBindingId>
     public DateTimeOffset? RevokedAt { get; private set; }
     public DateTimeOffset? LastRotatedAt { get; private set; }
 
+    /// <summary>Cuándo se pidió revocar. Con valor y sin <see cref="RevokedAt"/>, la credencial puede seguir viva.</summary>
+    public DateTimeOffset? RevokeRequestedAt { get; private set; }
+    /// <summary>Intentos de la operación en curso.</summary>
+    public int OperationAttempts { get; private set; }
+    /// <summary>Cuándo toca el siguiente intento. <c>null</c> si no hay operación pendiente.</summary>
+    public DateTimeOffset? NextAttemptAt { get; private set; }
+    /// <summary>Hasta cuándo es de otro proceso el intento en marcha. <c>null</c> si nadie lo ejecuta.</summary>
+    public DateTimeOffset? LeaseUntil { get; private set; }
+    public string? LastErrorCode { get; private set; }
+    public string? LastError { get; private set; }
+    /// <summary>Token de concurrencia: sube en cada cambio de estado de la operación.</summary>
+    public int Revision { get; private set; }
+
     public bool IsActive => RevokedAt is null;
+
+    public ServiceBindingStatus Status => this switch
+    {
+        { RevokedAt: not null } => ServiceBindingStatus.Revoked,
+        { RevokeRequestedAt: not null, LastErrorCode: not null } => ServiceBindingStatus.RevokeFailed,
+        { RevokeRequestedAt: not null } => ServiceBindingStatus.RevokePending,
+        { ProvisionedAt: not null } => ServiceBindingStatus.Ready,
+        _ => ServiceBindingStatus.Provisioning,
+    };
 
     private ServiceBinding(ServiceBindingId id, ManagedServiceId serviceId, string instanceId,
         string resourceName, byte[] credentialsCipher, BindingPermissions permissions,
@@ -77,16 +106,61 @@ public sealed class ServiceBinding : AggregateRoot<ServiceBindingId>
         Raise(new ServiceBindingProvisionedEvent(Id, InstanceId, ResourceName, InjectedEnvVarPrefix));
     }
 
+    /// <summary>Guarda la intención de revocar. Repetirla adelanta el siguiente intento.</summary>
+    public void RequestRevoke(DateTimeOffset now)
+    {
+        if (RevokedAt is not null) { return; }
+        if (RevokeRequestedAt is null)
+        {
+            RevokeRequestedAt = now;
+            OperationAttempts = 0;
+            ClearError();
+        }
+        NextAttemptAt = now;
+        Revision++;
+    }
+
+    public bool IsAttemptRunning(DateTimeOffset now) => LeaseUntil > now;
+
+    /// <summary>
+    /// Toma el intento para este proceso. Si muere a mitad, el siguiente intento sale al vencer el plazo.
+    /// </summary>
+    public void BeginAttempt(DateTimeOffset now, TimeSpan lease)
+    {
+        OperationAttempts++;
+        LeaseUntil = now + lease;
+        NextAttemptAt = LeaseUntil;
+        Revision++;
+    }
+
+    public void RecordAttemptFailure(string code, string? message, DateTimeOffset now)
+    {
+        LastErrorCode = Truncate(code, MaxErrorCodeLength);
+        LastError = Truncate(message, MaxErrorLength);
+        LeaseUntil = null;
+        NextAttemptAt = now + RetryDelay(OperationAttempts);
+        Revision++;
+    }
+
+    /// <summary>1, 2, 4… minutos con tope de una hora. No hay último intento: abandonar dejaría viva la credencial.</summary>
+    internal static TimeSpan RetryDelay(int attempts)
+        => TimeSpan.FromMinutes(Math.Min(60, Math.Pow(2, Math.Clamp(attempts - 1, 0, 6))));
+
+    /// <summary>Cierra la revocación. Solo tras confirmar que la credencial no existe en el servicio.</summary>
     public void Revoke(DateTimeOffset now)
     {
         if (RevokedAt is not null) { return; }
         RevokedAt = now;
+        LeaseUntil = null;
+        NextAttemptAt = null;
+        ClearError();
+        Revision++;
         Raise(new ServiceBindingRevokedEvent(Id, InstanceId));
     }
 
     public void RotateCredentials(byte[] newCipher, DateTimeOffset now)
     {
-        if (RevokedAt is not null)
+        if (RevokedAt is not null || RevokeRequestedAt is not null)
         {
             throw new InvalidOperationException("No se pueden rotar credenciales de un binding revocado.");
         }
@@ -99,6 +173,15 @@ public sealed class ServiceBinding : AggregateRoot<ServiceBindingId>
     {
         MigrationsHook = hook;
     }
+
+    private void ClearError()
+    {
+        LastErrorCode = null;
+        LastError = null;
+    }
+
+    private static string? Truncate(string? value, int max)
+        => value is null || value.Length <= max ? value : value[..max];
 
     // EF Core
     private ServiceBinding() : base()

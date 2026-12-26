@@ -64,6 +64,10 @@ public static class ServicesModule
         services.AddScoped<ManagedServiceRuntimeReconciler>();
         services.AddHostedService<ManagedServiceRuntimeReconciliationWorker>();
 
+        // Operaciones de bindings pendientes (revocaciones sin confirmar): reintento durable.
+        services.AddScoped<BindingRevoker>();
+        services.AddHostedService<BindingOperationsWorker>();
+
         // F12.1A: scheduled jobs por servicio (cron + docker exec via satellite RPC).
         services.AddSingleton<ScheduledJobWorker>();
         services.AddHostedService(sp => sp.GetRequiredService<ScheduledJobWorker>());

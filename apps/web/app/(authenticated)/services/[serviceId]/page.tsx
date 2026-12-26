@@ -111,7 +111,9 @@ export default async function ServiceDetailPage({
             <DeleteServiceButton
               serviceId={service.id}
               slug={service.slug}
-              bindingsCount={activeBindings.length}
+              bindingsCount={
+                activeBindings.filter((b) => b.revokeRequestedAt === null).length
+              }
             />
           </>
         }
@@ -201,6 +203,9 @@ export default async function ServiceDetailPage({
                       env_prefix: t("label_env_prefix"),
                       provisioned: t("label_provisioned"),
                       app_id: t("label_app_id"),
+                      revoke_pending: t("binding_revoke_pending"),
+                      revoke_failed: t("binding_revoke_failed"),
+                      next_attempt: t("binding_next_attempt"),
                     }}
                   />
                 ))}
@@ -230,6 +235,9 @@ function BindingCard({
     env_prefix: string;
     provisioned: string;
     app_id: string;
+    revoke_pending: string;
+    revoke_failed: string;
+    next_attempt: string;
   };
 }) {
   const appLabel =
@@ -248,7 +256,22 @@ function BindingCard({
                 {binding.hasMigrationsHook ? (
                   <Badge variant="info">{labels.migrations_hook}</Badge>
                 ) : null}
+                {binding.status === "revoke_pending" ? (
+                  <Badge variant="warning">{labels.revoke_pending}</Badge>
+                ) : null}
+                {binding.status === "revoke_failed" ? (
+                  <Badge variant="destructive">{labels.revoke_failed}</Badge>
+                ) : null}
               </div>
+              {binding.lastErrorCode ? (
+                <p className="text-xs text-destructive">
+                  <span className="font-mono">{binding.lastErrorCode}</span>
+                  {binding.lastError ? `: ${binding.lastError}` : null}
+                  {binding.nextAttemptAt
+                    ? ` · ${labels.next_attempt} ${formatDateTime(binding.nextAttemptAt)}`
+                    : null}
+                </p>
+              ) : null}
               <dl className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
                 <KVInline label={labels.resource} value={binding.resourceName} mono />
                 <KVInline
@@ -267,7 +290,11 @@ function BindingCard({
                 />
               </dl>
             </div>
-            <BindingActions bindingId={binding.id} appLabel={appLabel} />
+            <BindingActions
+              bindingId={binding.id}
+              appLabel={appLabel}
+              revoking={binding.revokeRequestedAt !== null}
+            />
           </div>
         </CardContent>
       </Card>

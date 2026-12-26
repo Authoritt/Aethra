@@ -346,9 +346,31 @@ namespace Aethra.Modules.Services.Infrastructure.Migrations
                         .HasColumnType("character varying(64)")
                         .HasColumnName("instance_id");
 
+                    b.Property<string>("LastError")
+                        .HasMaxLength(1024)
+                        .HasColumnType("character varying(1024)")
+                        .HasColumnName("last_error");
+
+                    b.Property<string>("LastErrorCode")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("last_error_code");
+
                     b.Property<DateTimeOffset?>("LastRotatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("last_rotated_at");
+
+                    b.Property<DateTimeOffset?>("LeaseUntil")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("lease_until");
+
+                    b.Property<DateTimeOffset?>("NextAttemptAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("next_attempt_at");
+
+                    b.Property<int>("OperationAttempts")
+                        .HasColumnType("integer")
+                        .HasColumnName("operation_attempts");
 
                     b.Property<string>("Permissions")
                         .IsRequired()
@@ -365,6 +387,15 @@ namespace Aethra.Modules.Services.Infrastructure.Migrations
                         .HasMaxLength(255)
                         .HasColumnType("character varying(255)")
                         .HasColumnName("resource_name");
+
+                    b.Property<int>("Revision")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer")
+                        .HasColumnName("revision");
+
+                    b.Property<DateTimeOffset?>("RevokeRequestedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("revoke_requested_at");
 
                     b.Property<DateTimeOffset?>("RevokedAt")
                         .HasColumnType("timestamp with time zone")

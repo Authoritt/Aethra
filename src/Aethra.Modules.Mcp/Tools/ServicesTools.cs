@@ -165,8 +165,10 @@ public sealed class ServicesTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_unbind_service", Destructive = true, Idempotent = false, OpenWorld = false)]
-    [Description("Revoca un binding (Instance ↔ ManagedService): lo marca como revocado y des-aprovisiona las "
-        + "credenciales inyectadas. La app afectada PERDERÁ acceso al servicio (requiere redeploy/restart). "
+    [Description("Revoca un binding (Instance ↔ ManagedService): retira las env vars inyectadas y borra la "
+        + "credencial en el servicio. La app afectada PERDERÁ acceso al servicio (requiere redeploy/restart). "
+        + "Si el servicio no confirma el borrado devuelve revoked=false con status y last_error: la credencial puede "
+        + "seguir viva y Aethra lo reintenta solo; repetir la llamada fuerza un intento ya. "
         + "Usá aethra_list_bindings para obtener el binding_id."
         + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
     public async Task<object> UnbindServiceAsync(
@@ -179,7 +181,15 @@ public sealed class ServicesTools(IMediator mediator, IMcpCallerContext caller)
         }
         var result = await mediator.Send(new RevokeBindingCommand(bindingId), ct).ConfigureAwait(false);
         return result.IsSuccess
-            ? McpResponses.Ok(new { binding_id = bindingId, revoked = true })
+            ? McpResponses.Ok(new
+            {
+                binding_id = bindingId,
+                revoked = result.Value.RevokedAt is not null,
+                status = result.Value.Status,
+                last_error_code = result.Value.LastErrorCode,
+                last_error = result.Value.LastError,
+                next_attempt_at = result.Value.NextAttemptAt,
+            })
             : McpResponses.FromError(result.Error);
     }
 

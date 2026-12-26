@@ -29,8 +29,11 @@ internal sealed class DeleteServiceHandler(ServicesDbContext db, IClock clock)
         {
             return Error.NotFound("service.not_found", $"ManagedService '{request.ServiceId}' no existe.");
         }
+        // Los que ya se están revocando no bloquean: si el servicio murió no se podrán confirmar nunca, y
+        // seguirán visibles y reintentándose, porque esto no borra ninguna fila.
         var activeBindings = await db.ServiceBindings
-            .CountAsync(b => b.ServiceId == svc.Id && b.RevokedAt == null, cancellationToken);
+            .CountAsync(b => b.ServiceId == svc.Id && b.RevokedAt == null && b.RevokeRequestedAt == null,
+                cancellationToken);
         if (activeBindings > 0)
         {
             return Error.Conflict("service.has_active_bindings",
