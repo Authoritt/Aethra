@@ -56,7 +56,7 @@ public static class WebhookEndpoints
         IMediator mediator,
         IGitHubUserResolver gitHubUsers,
         IPreviewInstanceCoordinator previewCoordinator,
-        WebhookReplayGuard replayGuard,
+        IWebhookDeliveryLedger ledger,
         ILoggerFactory loggerFactory,
         CancellationToken ct)
     {
@@ -82,66 +82,123 @@ public static class WebhookEndpoints
             return Results.Ok(new { event_name = eventName, handled = false });
         }
 
-        var replay = new ReplayCheck(replayGuard, http.Request.Headers["X-GitHub-Delivery"].ToString(), body);
+        var deliveries = new DeliveryBatch(
+            ledger, http.Request.Headers["X-GitHub-Delivery"].ToString(), body, logger);
         try
         {
-            return eventName switch
+            var response = eventName switch
             {
-                "push" => await HandlePushAsync(http, body, lookup, instanceLookup, mediator, replay, logger, ct).ConfigureAwait(false),
+                "push" => await HandlePushAsync(http, body, lookup, instanceLookup, mediator, deliveries, logger, ct).ConfigureAwait(false),
                 "pull_request" => await HandlePullRequestAsync(
-                    http, body, lookup, mediator, gitHubUsers, previewCoordinator, replay, logger, ct).ConfigureAwait(false),
+                    http, body, lookup, mediator, gitHubUsers, previewCoordinator, deliveries, logger, ct).ConfigureAwait(false),
                 _ => Results.Ok(new { event_name = eventName, handled = false }),
             };
+            await deliveries.CompletePendingAsync().ConfigureAwait(false);
+            return response;
         }
-        catch
+        catch (Exception ex)
         {
-            // Entrega aceptada que fallo al procesarse: el reintento de GitHub (mismo id y cuerpo)
-            // no debe tratarse como replay.
-            replay.ForgetIfRegistered();
+            // El reintento de GitHub (mismo id y cuerpo) no debe tomarse por entrega repetida, pero
+            // solo para los Templates que se quedaron sin procesar.
+            logger.LogWarning(ex, "Webhook {Event} falló; se liberan los Templates sin procesar", eventName);
+            await deliveries.ReleasePendingAsync().ConfigureAwait(false);
             throw;
         }
     }
 
     /// <summary>
-    /// OT-012 (H3) — registro anti-replay de UNA entrega, por Template autenticado. Se consulta
-    /// solo tras validar la firma. G2: la clave es (Template, cuerpo) y (Template, delivery), nunca
-    /// global — dos Templates del mismo repo+rama reciben el mismo cuerpo por dos webhooks.
+    /// Reservas de UNA petición en el <see cref="IWebhookDeliveryLedger"/>, por Template autenticado.
     /// </summary>
-    private sealed class ReplayCheck(WebhookReplayGuard guard, string deliveryId, byte[] body)
+    private sealed class DeliveryBatch(
+        IWebhookDeliveryLedger ledger, string deliveryId, byte[] body, ILogger logger)
     {
-        private readonly List<string> _registered = [];
+        private readonly Dictionary<string, Guid> _pending = new(StringComparer.Ordinal);
 
         /// <summary>
-        /// Deja solo los Templates para los que esta entrega es nueva (y los registra). Si no
-        /// queda ninguno devuelve la respuesta 409 en <paramref name="duplicate"/>.
+        /// Deja solo los Templates para los que esta entrega es nueva. Si no queda ninguno devuelve la
+        /// respuesta: 200 si es la misma entrega otra vez, 409 si el cuerpo o el id se están reutilizando.
         /// </summary>
-        public List<TemplateForBuildView> KeepFresh(
-            IReadOnlyList<TemplateForBuildView> authenticated, ILogger logger, HttpContext http, out IResult? duplicate)
+        public async Task<(List<TemplateForBuildView> Fresh, IResult? Duplicate)> KeepFreshAsync(
+            IReadOnlyList<TemplateForBuildView> authenticated, HttpContext http, CancellationToken ct)
         {
             var fresh = new List<TemplateForBuildView>(authenticated.Count);
+            var replayed = false;
             foreach (var tpl in authenticated)
             {
-                if (guard.TryRegister(tpl.TemplateId, deliveryId, body))
+                var claim = await ledger.ClaimAsync(tpl.TemplateId, deliveryId, body, ct).ConfigureAwait(false);
+                if (claim.Status == WebhookDeliveryStatus.Fresh)
                 {
-                    _registered.Add(tpl.TemplateId);
+                    _pending[tpl.TemplateId] = claim.Id;
                     fresh.Add(tpl);
                 }
+                replayed |= claim.Status == WebhookDeliveryStatus.Replay;
             }
-            duplicate = null;
-            if (fresh.Count == 0)
+            if (fresh.Count > 0)
+            {
+                return (fresh, null);
+            }
+            if (replayed)
             {
                 logger.LogWarning("Webhook REPETIDO rechazado (delivery {Delivery}) desde {Ip}",
                     deliveryId, http.Connection.RemoteIpAddress);
-                duplicate = Results.Conflict(new { error = "duplicate_delivery" });
+                return (fresh, Results.Conflict(new { error = "duplicate_delivery" }));
             }
-            return fresh;
+            logger.LogInformation("Webhook ya recibido (delivery {Delivery}): no se relanza nada", deliveryId);
+            return (fresh, Results.Ok(new { duplicate = true, handled = false }));
         }
 
-        public void ForgetIfRegistered()
+        /// <summary>
+        /// Recorre los Templates y da por procesado cada uno al pasar al siguiente: si uno falla, el
+        /// reintento no repite los builds de los anteriores.
+        /// </summary>
+        public async IAsyncEnumerable<TemplateForBuildView> ProcessEachAsync(IReadOnlyList<TemplateForBuildView> templates)
         {
-            foreach (var scope in _registered)
+            foreach (var tpl in templates)
             {
-                guard.Forget(scope, deliveryId, body);
+                yield return tpl;
+                await CompleteAsync(tpl.TemplateId).ConfigureAwait(false);
+            }
+        }
+
+        public async Task CompletePendingAsync()
+        {
+            foreach (var templateId in _pending.Keys.ToList())
+            {
+                await CompleteAsync(templateId).ConfigureAwait(false);
+            }
+        }
+
+        private async Task CompleteAsync(string templateId)
+        {
+            // Fuera de _pending antes de nada: sus efectos ya salieron, así que un fallo aquí no debe
+            // acabar liberando la entrega y repitiendo el build. La reserva corta la sigue protegiendo.
+            if (!_pending.Remove(templateId, out var claimId))
+            {
+                return;
+            }
+            try
+            {
+                await ledger.CompleteAsync(claimId).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "No se pudo confirmar la entrega {Delivery} de {Template}", deliveryId, templateId);
+            }
+        }
+
+        public async Task ReleasePendingAsync()
+        {
+            try
+            {
+                foreach (var claimId in _pending.Values)
+                {
+                    await ledger.ReleaseAsync(claimId).ConfigureAwait(false);
+                }
+            }
+            catch (Exception ex)
+            {
+                // No tapa el fallo original; la reserva caduca sola en unos minutos.
+                logger.LogWarning(ex, "No se pudo liberar la entrega {Delivery}", deliveryId);
             }
         }
     }
@@ -152,7 +209,7 @@ public static class WebhookEndpoints
         ITemplateLookup lookup,
         IInstanceLookup instanceLookup,
         IMediator mediator,
-        ReplayCheck replay,
+        DeliveryBatch deliveries,
         ILogger logger,
         CancellationToken ct)
     {
@@ -214,7 +271,8 @@ public static class WebhookEndpoints
         }
 
         // OT-012 (H3): firma valida != entrega nueva. La firma no cubre ningun nonce.
-        authenticatedTemplates = replay.KeepFresh(authenticatedTemplates, logger, http, out var duplicate);
+        (authenticatedTemplates, var duplicate) = await deliveries
+            .KeepFreshAsync(authenticatedTemplates, http, ct).ConfigureAwait(false);
         if (duplicate is not null)
         {
             return duplicate;
@@ -227,7 +285,7 @@ public static class WebhookEndpoints
         var skipped = new List<string>();
 
         var nativeRedeploys = new List<string>();
-        foreach (var tpl in authenticatedTemplates)
+        await foreach (var tpl in deliveries.ProcessEachAsync(authenticatedTemplates).ConfigureAwait(false))
         {
             if (!WatchPathMatcher.AnyMatches(affectedPaths, tpl.WatchPaths))
             {
@@ -293,7 +351,7 @@ public static class WebhookEndpoints
         IMediator mediator,
         IGitHubUserResolver gitHubUsers,
         IPreviewInstanceCoordinator coordinator,
-        ReplayCheck replay,
+        DeliveryBatch deliveries,
         ILogger logger,
         CancellationToken ct)
     {
@@ -349,7 +407,8 @@ public static class WebhookEndpoints
             return Results.Unauthorized();
         }
 
-        authenticatedTemplates = replay.KeepFresh(authenticatedTemplates, logger, http, out var duplicate);
+        (authenticatedTemplates, var duplicate) = await deliveries
+            .KeepFreshAsync(authenticatedTemplates, http, ct).ConfigureAwait(false);
         if (duplicate is not null)
         {
             return duplicate;
@@ -363,17 +422,18 @@ public static class WebhookEndpoints
         return payload.Action switch
         {
             "opened" or "reopened" => await OpenOrReopenAsync(
-                payload, authenticatedTemplates, prNumber, headSha, prRef,
+                payload, deliveries, authenticatedTemplates, prNumber, headSha, prRef,
                 mediator, gitHubUsers, coordinator, logger, ct).ConfigureAwait(false),
             "synchronize" => await SynchronizeAsync(
-                authenticatedTemplates, prNumber, headSha, prRef, mediator, logger, ct).ConfigureAwait(false),
-            "closed" => await ClosedAsync(authenticatedTemplates, prNumber, coordinator, logger, ct).ConfigureAwait(false),
+                deliveries, authenticatedTemplates, prNumber, headSha, prRef, mediator, logger, ct).ConfigureAwait(false),
+            "closed" => await ClosedAsync(deliveries, authenticatedTemplates, prNumber, coordinator, logger, ct).ConfigureAwait(false),
             _ => Results.Ok(new { action = payload.Action, handled = false }),
         };
     }
 
     private static async Task<IResult> OpenOrReopenAsync(
         GitHubPullRequestPayload payload,
+        DeliveryBatch deliveries,
         IReadOnlyList<TemplateForBuildView> matchingTemplates,
         int prNumber,
         string? headSha,
@@ -400,7 +460,7 @@ public static class WebhookEndpoints
         }
 
         var processed = new List<object>();
-        foreach (var tpl in matchingTemplates)
+        await foreach (var tpl in deliveries.ProcessEachAsync(matchingTemplates).ConfigureAwait(false))
         {
             // Filtro fino: opt-in del Template O label aethra-preview en el PR.
             var optIn = tpl.AutoPreviewPullRequests || hasLabel;
@@ -492,6 +552,7 @@ public static class WebhookEndpoints
     }
 
     private static async Task<IResult> SynchronizeAsync(
+        DeliveryBatch deliveries,
         IReadOnlyList<TemplateForBuildView> matchingTemplates,
         int prNumber,
         string? headSha,
@@ -505,7 +566,7 @@ public static class WebhookEndpoints
             return Results.BadRequest(new { error = "missing_head_sha" });
         }
         var processed = new List<object>();
-        foreach (var tpl in matchingTemplates)
+        await foreach (var tpl in deliveries.ProcessEachAsync(matchingTemplates).ConfigureAwait(false))
         {
             var cmd = new TriggerBuildCommand(
                 TemplateId: tpl.TemplateId,
@@ -529,6 +590,7 @@ public static class WebhookEndpoints
     }
 
     private static async Task<IResult> ClosedAsync(
+        DeliveryBatch deliveries,
         IReadOnlyList<TemplateForBuildView> matchingTemplates,
         int prNumber,
         IPreviewInstanceCoordinator coordinator,
@@ -536,7 +598,7 @@ public static class WebhookEndpoints
         CancellationToken ct)
     {
         var processed = new List<object>();
-        foreach (var tpl in matchingTemplates)
+        await foreach (var tpl in deliveries.ProcessEachAsync(matchingTemplates).ConfigureAwait(false))
         {
             var teardown = await coordinator.TeardownPreviewAsync(tpl.TemplateId, prNumber, ct).ConfigureAwait(false);
             processed.Add(new

@@ -25,7 +25,6 @@ public sealed class DeploymentsRetentionWorker(
         if (opts.RetentionDays <= 0)
         {
             logger.LogInformation("Retención de Builds/Deployments desactivada (RetentionDays={Days}).", opts.RetentionDays);
-            return;
         }
 
         var sweep = TimeSpan.FromHours(opts.SweepIntervalHours <= 0 ? 12 : opts.SweepIntervalHours);
@@ -43,7 +42,11 @@ public sealed class DeploymentsRetentionWorker(
         {
             try
             {
-                await PruneAsync(opts.RetentionDays, stoppingToken).ConfigureAwait(false);
+                await PruneWebhookDeliveriesAsync(stoppingToken).ConfigureAwait(false);
+                if (opts.RetentionDays > 0)
+                {
+                    await PruneAsync(opts.RetentionDays, stoppingToken).ConfigureAwait(false);
+                }
             }
             catch (OperationCanceledException)
             {
@@ -55,6 +58,18 @@ public sealed class DeploymentsRetentionWorker(
             }
         }
         while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false));
+    }
+
+    /// <summary>
+    /// Entregas de webhook ya caducadas. No depende de RetentionDays: conservar los builds para siempre
+    /// no exige conservar esto, que ya no decide nada.
+    /// </summary>
+    internal async Task PruneWebhookDeliveriesAsync(CancellationToken ct)
+    {
+        var now = clock.UtcNow;
+        using var scope = scopeFactory.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<DeploymentsDbContext>();
+        await db.WebhookDeliveries.Where(d => d.ExpiresAt <= now).ExecuteDeleteAsync(ct).ConfigureAwait(false);
     }
 
     private async Task PruneAsync(int retentionDays, CancellationToken ct)

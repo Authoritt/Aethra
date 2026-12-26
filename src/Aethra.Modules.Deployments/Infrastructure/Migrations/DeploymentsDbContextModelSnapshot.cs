@@ -314,6 +314,37 @@ namespace Aethra.Modules.Deployments.Infrastructure.Migrations
                     b.ToTable("deployment_logs", "deployments");
                 });
 
+            modelBuilder.Entity("Aethra.Modules.Deployments.Infrastructure.Webhooks.WebhookDelivery", b =>
+                {
+                    b.Property<string>("TemplateId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("template_id");
+
+                    b.Property<string>("Key")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("key");
+
+                    b.Property<Guid>("ClaimId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("claim_id");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expires_at");
+
+                    b.HasKey("TemplateId", "Key");
+
+                    b.HasIndex("ClaimId")
+                        .HasDatabaseName("ix_webhook_deliveries_claim");
+
+                    b.HasIndex("ExpiresAt")
+                        .HasDatabaseName("ix_webhook_deliveries_expires");
+
+                    b.ToTable("webhook_deliveries", "deployments");
+                });
+
             modelBuilder.Entity("Aethra.Shared.Infrastructure.Outbox.OutboxMessage", b =>
                 {
                     b.Property<Guid>("Id")
