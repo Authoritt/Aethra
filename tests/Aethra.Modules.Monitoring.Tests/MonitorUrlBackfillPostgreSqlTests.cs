@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Aethra.Modules.Monitoring.Domain;
 using Aethra.Modules.Monitoring.Infrastructure;
+using Aethra.Modules.Monitoring.UseCases;
 using Aethra.Modules.Monitoring.UseCases.Commands;
 using Aethra.Shared.Kernel.Time;
 using FluentAssertions;
@@ -8,6 +9,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Npgsql;
 using Testcontainers.PostgreSql;
 using Xunit;
@@ -15,8 +17,8 @@ using UptimeMonitor = Aethra.Modules.Monitoring.Domain.Monitor;
 
 namespace Aethra.Modules.Monitoring.Tests;
 
+[Collection(PostgreSqlCollection.Name)]
 public sealed class MonitorUrlBackfillPostgreSqlTests(PostgreSqlFixture postgres)
-    : IClassFixture<PostgreSqlFixture>
 {
     private const string InitialMigration = "20260530055806_Initial";
 
@@ -26,7 +28,7 @@ public sealed class MonitorUrlBackfillPostgreSqlTests(PostgreSqlFixture postgres
         var options = await postgres.CreateDatabaseOptionsAsync();
         await using var db = new MonitoringDbContext(options);
         await db.Database.MigrateAsync();
-        var handler = new CreateMonitorHandler(db, new FixedClock(DateTimeOffset.UtcNow));
+        var handler = NewCreateHandler(db);
 
         var first = await handler.Handle(CreateCommand("primary", "https://example.com/health#Primary"), default);
         var second = await handler.Handle(CreateCommand("lowercase", "https://example.com/health#primary"), default);
@@ -42,7 +44,7 @@ public sealed class MonitorUrlBackfillPostgreSqlTests(PostgreSqlFixture postgres
         var options = await postgres.CreateDatabaseOptionsAsync();
         await using var db = new MonitoringDbContext(options);
         await db.Database.MigrateAsync();
-        var handler = new CreateMonitorHandler(db, new FixedClock(DateTimeOffset.UtcNow));
+        var handler = NewCreateHandler(db);
 
         var first = await handler.Handle(CreateCommand("uppercase", "https://example.com/a%2Fb"), default);
         var second = await handler.Handle(CreateCommand("lowercase", "https://example.com/a%2fb"), default);
@@ -234,7 +236,7 @@ public sealed class MonitorUrlBackfillPostgreSqlTests(PostgreSqlFixture postgres
         var options = await postgres.CreateDatabaseOptionsAsync();
         await using var db = new MonitoringDbContext(options);
         await db.Database.MigrateAsync();
-        var handler = new CreateMonitorHandler(db, new FixedClock(DateTimeOffset.UtcNow));
+        var handler = NewCreateHandler(db);
         var url = $"https://example.com/{new string('%', 700)}/health";
         var normalizedUrl = UptimeMonitor.NormalizeUrl(url);
         normalizedUrl.Length.Should().BeGreaterThan(2048);
@@ -447,6 +449,12 @@ public sealed class MonitorUrlBackfillPostgreSqlTests(PostgreSqlFixture postgres
 
     private sealed record BackfillRow(string NormalizedUrl, string Key, long Version);
 
+    private static CreateMonitorHandler NewCreateHandler(MonitoringDbContext db)
+    {
+        var clock = new FixedClock(DateTimeOffset.UtcNow);
+        return new CreateMonitorHandler(db, clock, new MonitorFreshnessClock(clock, Options.Create(new MonitorWorkerOptions())));
+    }
+
     private sealed class FixedClock(DateTimeOffset now) : IClock
     {
         public DateTimeOffset UtcNow => now;
@@ -476,6 +484,13 @@ public sealed class MonitorUrlBackfillPostgreSqlTests(PostgreSqlFixture postgres
             _entries.Enqueue((logLevel, formatter(state, exception)));
         }
     }
+}
+
+/// <summary>Un solo contenedor para todas las clases que necesitan PostgreSQL.</summary>
+[CollectionDefinition(Name)]
+public sealed class PostgreSqlCollection : ICollectionFixture<PostgreSqlFixture>
+{
+    public const string Name = "monitoring-postgresql";
 }
 
 public sealed class PostgreSqlFixture : IAsyncLifetime

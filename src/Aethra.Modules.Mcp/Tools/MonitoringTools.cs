@@ -11,11 +11,12 @@ namespace Aethra.Modules.Mcp.Tools;
 public sealed class MonitoringTools(IMediator mediator, IMcpCallerContext caller)
 {
     [McpServerTool(Name = "aethra_list_monitors", ReadOnly = true, OpenWorld = false)]
-    [Description("Lista monitores HTTP con filtros opcionales (instance_id, project_id, status, is_enabled).")]
+    [Description("Lista monitores HTTP con filtros opcionales (instance_id, project_id, status, is_enabled). "
+        + "freshness='Stale' significa que el último status ya no es prueba de nada: nadie sondeó a tiempo.")]
     public async Task<object> ListAsync(
         [Description("Filtro opcional por instance_id.")] string? instanceId,
         [Description("Filtro opcional por project_id.")] string? projectId,
-        [Description("Filtro opcional por status ('Up', 'Down', 'Degraded', 'Unknown').")] string? status,
+        [Description("Filtro opcional por status ('Up', 'Down', 'Degraded', 'Unknown', 'Stale').")] string? status,
         [Description("Filtro opcional por is_enabled.")] bool? isEnabled,
         CancellationToken ct)
     {
@@ -29,7 +30,8 @@ public sealed class MonitoringTools(IMediator mediator, IMcpCallerContext caller
     }
 
     [McpServerTool(Name = "aethra_get_monitor_status", ReadOnly = true, OpenWorld = false)]
-    [Description("Counts agregados de monitores por estado (up/down/degraded/unknown/disabled). Una sola query a BD.")]
+    [Description("Counts agregados de monitores por estado (up/down/degraded/unknown/disabled/stale). "
+        + "stale = habilitados cuya última observación caducó; no cuentan en up/down/degraded. Una sola query a BD.")]
     public async Task<object> SummaryAsync(CancellationToken ct)
     {
         if (!caller.HasScope(McpScopes.MonitoringRead))
@@ -196,6 +198,8 @@ public sealed class MonitoringTools(IMediator mediator, IMcpCallerContext caller
             is_enabled = m.IsEnabled,
             status = m.Status,
             last_checked_at = m.LastCheckedAt,
+            freshness = m.Freshness,
+            stale_after_sec = m.StaleAfterSec,
             consecutive_failures = m.ConsecutiveFailures,
             created_at = m.CreatedAt,
             updated_at = m.UpdatedAt,

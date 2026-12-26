@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { useTranslations } from "next-intl";
 import {
   HubConnection,
   HubConnectionBuilder,
@@ -10,12 +11,15 @@ import {
 import { API_URL } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import type { MonitorStatusChangedPayload } from "@/lib/types";
+import { usePeriodicRefresh } from "./usePeriodicRefresh";
 
 /**
  * Cliente SignalR ligero para el listado de monitores.
  */
 export function MonitorsLive() {
+  const t = useTranslations("pages.monitors_list");
   const router = useRouter();
+  usePeriodicRefresh();
   const [lastEvent, setLastEvent] =
     useState<MonitorStatusChangedPayload | null>(null);
 
@@ -60,7 +64,9 @@ export function MonitorsLive() {
           live ? "bg-success" : "bg-muted-foreground",
         )}
       />
-      {live ? `último: ${lastEvent!.from} → ${lastEvent!.to}` : "en vivo"}
+      {lastEvent
+        ? t("live_last_change", { from: lastEvent.from, to: lastEvent.to })
+        : t("live")}
     </span>
   );
 }

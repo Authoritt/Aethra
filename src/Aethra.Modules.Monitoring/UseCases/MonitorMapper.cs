@@ -5,7 +5,7 @@ namespace Aethra.Modules.Monitoring.UseCases;
 
 internal static class MonitorMapper
 {
-    public static MonitorSummaryDto ToSummary(Monitor m) => new(
+    public static MonitorSummaryDto ToSummary(Monitor m, MonitorFreshnessReading freshness) => new(
         Id: m.Id.ToString(),
         Slug: m.Slug.Value,
         Name: m.Name,
@@ -18,9 +18,12 @@ internal static class MonitorMapper
         LastCheckedAt: m.LastCheckedAt,
         ConsecutiveFailures: m.ConsecutiveFailures,
         InstanceId: m.InstanceId,
-        ProjectId: m.ProjectId);
+        ProjectId: m.ProjectId,
+        Freshness: freshness.Freshness.ToString(),
+        StaleAfterSec: freshness.StaleAfterSec,
+        StaleInSec: freshness.StaleInSec);
 
-    public static MonitorDetailDto ToDetail(Monitor m) => new(
+    public static MonitorDetailDto ToDetail(Monitor m, MonitorFreshnessReading freshness) => new(
         Id: m.Id.ToString(),
         Slug: m.Slug.Value,
         Name: m.Name,
@@ -38,7 +41,10 @@ internal static class MonitorMapper
         LastCheckedAt: m.LastCheckedAt,
         ConsecutiveFailures: m.ConsecutiveFailures,
         CreatedAt: m.CreatedAt,
-        UpdatedAt: m.UpdatedAt);
+        UpdatedAt: m.UpdatedAt,
+        Freshness: freshness.Freshness.ToString(),
+        StaleAfterSec: freshness.StaleAfterSec,
+        StaleInSec: freshness.StaleInSec);
 
     public static MonitorCheckDto ToCheckDto(MonitorCheck c) => new(
         Id: c.Id.ToString(),

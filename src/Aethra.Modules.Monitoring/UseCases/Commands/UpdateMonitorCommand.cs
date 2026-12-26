@@ -64,7 +64,8 @@ public sealed class UpdateMonitorValidator : AbstractValidator<UpdateMonitorComm
     }
 }
 
-internal sealed class UpdateMonitorHandler(MonitoringDbContext db, IClock clock)
+internal sealed class UpdateMonitorHandler(
+    MonitoringDbContext db, IClock clock, MonitorFreshnessClock freshness)
     : ICommandHandler<UpdateMonitorCommand, MonitorDetailDto>
 {
     public async Task<Result<MonitorDetailDto>> Handle(UpdateMonitorCommand request, CancellationToken ct)
@@ -130,6 +131,6 @@ internal sealed class UpdateMonitorHandler(MonitoringDbContext db, IClock clock)
         {
             return MonitorUrlUniqueness.Conflict(request.Url);
         }
-        return MonitorMapper.ToDetail(monitor);
+        return MonitorMapper.ToDetail(monitor, freshness.Read(monitor));
     }
 }

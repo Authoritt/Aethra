@@ -2,6 +2,7 @@ using Aethra.Modules.Monitoring.Infrastructure;
 using Aethra.Modules.Monitoring.Infrastructure.Probes;
 using Aethra.Modules.Monitoring.Infrastructure.Worker;
 using Aethra.Modules.Monitoring.Presentation;
+using Aethra.Modules.Monitoring.UseCases;
 using Aethra.Shared.Infrastructure.Http;
 using Aethra.Shared.Infrastructure.Modules;
 using Microsoft.AspNetCore.Builder;
@@ -60,6 +61,7 @@ public static class MonitoringModule
         // Retención de checks crudos (evita el crecimiento ilimitado del disco) — sección "Monitoring".
         services.Configure<MonitoringRetentionOptions>(configuration.GetSection("Monitoring"));
         services.Configure<MonitorWorkerOptions>(configuration.GetSection("Monitoring"));
+        services.AddSingleton<MonitorFreshnessClock>();
         services.AddHostedService<MonitorCheckRetentionWorker>();
 
         return services;

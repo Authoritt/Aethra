@@ -26,6 +26,14 @@ public sealed class Monitor : AggregateRoot<MonitorId>
     public const int MinTimeoutMs = 1000;
     public const int MaxTimeoutMs = 60000;
 
+    /// <summary>
+    /// Sondeos programados que pueden faltar antes de dejar de creer la última observación. Se
+    /// expresa en periodos del propio monitor, no en segundos: el operador ya declaró su expectativa
+    /// al elegir <see cref="IntervalSec"/>, y un umbral global sería histérico para un monitor de
+    /// 30 s y mudo para uno de una hora.
+    /// </summary>
+    public const int MissedChecksBeforeStale = 2;
+
     public Slug Slug { get; private set; }
     public string Name { get; private set; }
     public string Url { get; private set; }
@@ -293,6 +301,32 @@ public sealed class Monitor : AggregateRoot<MonitorId>
             return true;
         }
         return (now - LastCheckedAt.Value).TotalSeconds >= IntervalSec;
+    }
+
+    /// <summary>
+    /// Edad a partir de la cual la última observación deja de contar: los sondeos que pueden faltar,
+    /// más lo que un sondeo sano puede retrasarse — un tick del worker para dispararse y su propio
+    /// timeout para terminar (<see cref="LastCheckedAt"/> se graba al acabar el probe).
+    /// </summary>
+    public TimeSpan StaleAfter(TimeSpan workerTick)
+        => StaleAfter(IntervalSec, TimeoutMs, workerTick);
+
+    public static TimeSpan StaleAfter(int intervalSec, int timeoutMs, TimeSpan workerTick)
+        => TimeSpan.FromSeconds((double)MissedChecksBeforeStale * intervalSec)
+            + TimeSpan.FromMilliseconds(timeoutMs)
+            + workerTick;
+
+    /// <summary>Si la última observación todavía cuenta. No altera <see cref="LastStatus"/>.</summary>
+    public MonitorFreshness FreshnessAt(DateTimeOffset now, TimeSpan workerTick)
+        => FreshnessAt(LastCheckedAt, StaleAfter(workerTick), now);
+
+    public static MonitorFreshness FreshnessAt(DateTimeOffset? lastCheckedAt, TimeSpan staleAfter, DateTimeOffset now)
+    {
+        if (lastCheckedAt is not { } checkedAt)
+        {
+            return MonitorFreshness.NeverObserved;
+        }
+        return now - checkedAt >= staleAfter ? MonitorFreshness.Stale : MonitorFreshness.Fresh;
     }
 
     private static int ClampInterval(int interval)

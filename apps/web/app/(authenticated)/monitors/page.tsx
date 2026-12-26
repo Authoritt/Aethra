@@ -23,7 +23,6 @@ import { API_URL } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import type {
   MonitorOverviewDto,
-  MonitorStatus,
   MonitorSummaryDto,
 } from "@/lib/types";
 
@@ -111,7 +110,7 @@ export default async function MonitorsPage({ searchParams }: ListPageProps) {
       />
 
       {overview ? (
-        <section className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-4">
+        <section className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-5">
           <Link href={params.status === "Up" ? "/monitors" : "/monitors?status=Up"}>
             <KpiCard label={t("kpi_up")} value={overview.up} tone="success" />
           </Link>
@@ -120,6 +119,9 @@ export default async function MonitorsPage({ searchParams }: ListPageProps) {
           </Link>
           <Link href={params.status === "Down" ? "/monitors" : "/monitors?status=Down"}>
             <KpiCard label={t("kpi_down")} value={overview.down} tone="destructive" />
+          </Link>
+          <Link href={params.status === "Stale" ? "/monitors" : "/monitors?status=Stale"}>
+            <KpiCard label={t("kpi_stale")} value={overview.stale} />
           </Link>
           <Link href={params.status === "Unknown" ? "/monitors" : "/monitors?status=Unknown"}>
             <KpiCard label={t("kpi_unknown")} value={overview.unknown} />
@@ -194,6 +196,10 @@ export default async function MonitorsPage({ searchParams }: ListPageProps) {
                     <MonitorStatusPill
                       status={m.status}
                       disabled={!m.isEnabled}
+                      observation={{
+                        lastCheckedAt: m.lastCheckedAt,
+                        staleInSec: m.staleInSec,
+                      }}
                     />
                   </TableCell>
                   <TableCell className="font-mono text-xs">
@@ -241,7 +247,7 @@ function FiltersBar({
         href="/monitors"
         active={!selectedStatus && !selectedEnabled}
       />
-      {(["Up", "Down", "Degraded", "Unknown"] as MonitorStatus[]).map((s) => (
+      {(["Up", "Down", "Degraded", "Stale", "Unknown"] as const).map((s) => (
         <FilterChip
           key={s}
           label={s}

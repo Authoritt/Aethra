@@ -114,8 +114,10 @@ export default async function MonitorDetailPage({
       <div className="mb-6">
         <MonitorDetailLive
           monitorId={monitor.id}
-          initialStatus={monitor.status}
-          initialLastCheckedAt={monitor.lastCheckedAt}
+          status={monitor.status}
+          lastCheckedAt={monitor.lastCheckedAt}
+          staleAfterSec={monitor.staleAfterSec}
+          staleInSec={monitor.staleInSec}
           isEnabled={monitor.isEnabled}
         />
       </div>

@@ -185,7 +185,9 @@
       "down": "Down",
       "degraded": "Degradado",
       "unknown": "Desconocido",
-      "disabled": "Deshabilitado"
+      "disabled": "Deshabilitado",
+      "stale": "Obsoleto (último: {last})",
+      "stale_hint": "No se sondeó a tiempo: el último resultado ya no prueba nada sobre el destino."
     },
     "vm": {
       "pending": "Pendiente",
@@ -740,6 +742,9 @@
       "kpi_up": "Up",
       "kpi_degraded": "Degraded",
       "kpi_down": "Down",
+      "kpi_stale": "Obsoletos",
+      "live": "en vivo",
+      "live_last_change": "último: {from} → {to}",
       "kpi_unknown": "Unknown",
       "filters_label": "Filtros:",
       "filter_all": "Todos",
@@ -759,6 +764,14 @@
       "relative_hours_ago": "hace {hours}h"
     },
     "monitors_detail": {
+      "live": {
+        "title": "Estado actual",
+        "hub_connected": "hub en vivo",
+        "hub_disconnected": "hub desconectado",
+        "last_latency": "última: {ms} ms",
+        "last_check": "Último check: {when}",
+        "never_checked": "Sin checks aún"
+      },
       "check_history": {
         "empty": "Sin checks registrados",
         "col_when": "Cuando",
