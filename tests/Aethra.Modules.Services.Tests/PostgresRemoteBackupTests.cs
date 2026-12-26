@@ -486,6 +486,7 @@ public sealed class PostgresRemoteBackupTests
             return Task.FromResult(onExec(command));
         }
 
+        public Task<RunSpec> SendInspectContainerAsync(string vmId, string containerNameOrId, CancellationToken ct) => throw new NotSupportedException();
         public Task<BuildResult> SendBuildAsync(string vmId, BuildSpec spec, RegistryAuth? pushTo, CancellationToken ct) => throw new NotSupportedException();
         public Task<RunResult> SendRunAsync(string vmId, RunSpec spec, RegistryAuth? pullFrom, CancellationToken ct) => throw new NotSupportedException();
         public Task SendStopAsync(string vmId, string containerNameOrId, CancellationToken ct) => throw new NotSupportedException();

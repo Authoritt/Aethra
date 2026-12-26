@@ -51,6 +51,12 @@ public interface IContainerRuntime
     /// </summary>
     Task<IReadOnlyList<VmContainerInfo>> ListContainerStatsAsync(CancellationToken ct);
 
+    /// <summary>
+    /// Configuración efectiva de un contenedor existente, como el <see cref="RunSpec"/> que lo volvería
+    /// a crear igual y con el ID de su imagen en <see cref="RunSpec.ImageRef"/>. Lanza si no existe.
+    /// </summary>
+    Task<RunSpec> InspectContainerAsync(string nameOrId, CancellationToken ct);
+
     /// <summary>F12.1A — ejecuta un comando shell (<c>sh -c "command"</c>) dentro de un
     /// contenedor corriendo. Captura stdout/stderr y exit code. Si el comando excede
     /// <paramref name="timeoutSeconds"/>, mata el proceso y marca <c>TimedOut=true</c>.</summary>

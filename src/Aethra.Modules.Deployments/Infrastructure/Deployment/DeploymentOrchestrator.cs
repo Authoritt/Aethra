@@ -1,5 +1,6 @@
 using System.Globalization;
 using Aethra.Modules.Deployments.Domain.Deployment;
+using Aethra.Modules.Deployments.Rollout;
 using Aethra.Shared.Contracts.Containers;
 using Aethra.Shared.Contracts.Deployments;
 using Aethra.Shared.Contracts.Projects;
@@ -93,6 +94,8 @@ public sealed class DeploymentOrchestrator(
             return;
         }
 
+        // Identidad y configuración de la revisión previa. Solo en memoria: su env lleva secretos.
+        ServiceReplacement? replaced = null;
         try
         {
             // === Capturar contenedor previo (para rollback) ===
@@ -106,6 +109,15 @@ public sealed class DeploymentOrchestrator(
                 deployment.AppendLog(DeploymentLogLevel.Info, "pending",
                     $"Contenedor previo localizado: {previous.Name} ({previous.Image}) — se reemplazará.",
                     clock.UtcNow);
+                (replaced, var inspectWarning) = await PreviousRevisionInspector.CaptureConfigurationAsync(
+                    satelliteClient, instance.TargetVmId,
+                    NativeRolloutPlanner.Capture(
+                        instance.ContainerName, instance.ContainerName, deployment.NewImageRef, [previous]),
+                    ct).ConfigureAwait(false);
+                if (inspectWarning is not null)
+                {
+                    deployment.AppendLog(DeploymentLogLevel.Warn, "pending", inspectWarning, clock.UtcNow);
+                }
             }
             else
             {
@@ -154,9 +166,10 @@ public sealed class DeploymentOrchestrator(
                 FailAndPersist(deployment, "healthcheck_failed",
                     "El contenedor no alcanzó estado 'running'/'healthy' dentro del tiempo de espera.");
                 if (!string.IsNullOrWhiteSpace(deployment.OldImageRef)
-                    && !string.IsNullOrWhiteSpace(deployment.OldContainerId))
+                    && !string.IsNullOrWhiteSpace(deployment.OldContainerId)
+                    && replaced is not null)
                 {
-                    await DoRollbackAsync(deployment, instance, ct).ConfigureAwait(false);
+                    await DoRollbackAsync(deployment, instance, replaced, ct).ConfigureAwait(false);
                 }
                 await PersistAndPublishFailureAsync(deployment, ct).ConfigureAwait(false);
                 return;
@@ -201,9 +214,10 @@ public sealed class DeploymentOrchestrator(
 
             // Si la falla ocurrió en Swapping o post-swap, intentamos rollback al contenedor previo.
             if (deployment.FailedAtStage is DeploymentStatus.Swapping
-                && !string.IsNullOrWhiteSpace(deployment.OldContainerId))
+                && !string.IsNullOrWhiteSpace(deployment.OldContainerId)
+                && replaced is not null)
             {
-                await DoRollbackAsync(deployment, instance, ct).ConfigureAwait(false);
+                await DoRollbackAsync(deployment, instance, replaced, ct).ConfigureAwait(false);
             }
 
             await PersistAndPublishFailureAsync(deployment, ct).ConfigureAwait(false);
@@ -373,28 +387,47 @@ public sealed class DeploymentOrchestrator(
     }
 
     private async Task DoRollbackAsync(Domain.Deployment.Deployment deployment,
-        InstanceForDeployView instance, CancellationToken ct)
+        InstanceForDeployView instance, ServiceReplacement replaced, CancellationToken ct)
     {
+        // Aquí el contenedor previo ya se retiró: el nuevo ocupó su nombre.
+        var step = NativeRolloutPlanner.PlanRollback([replaced with { OldContainerRemoved = true }])[0];
+        if (step.Action != RollbackAction.RestorePrevious)
+        {
+            deployment.AppendLog(DeploymentLogLevel.Error, "swapping",
+                $"Rollback imposible: la imagen previa y la nueva son la misma referencia ({step.RestoreImageRef}) y el "
+                + "satélite no informó el ID de la previa; restaurarla relanzaría la revisión que acaba de fallar. "
+                + "Requiere intervención manual.",
+                clock.UtcNow);
+            return;
+        }
+
         deployment.AppendLog(DeploymentLogLevel.Warn, "swapping",
-            $"Rollback: restaurando imagen previa {deployment.OldImageRef} como {instance.ContainerName}.",
+            $"Rollback: restaurando imagen previa {step.RestoreImageLabel} como {instance.ContainerName}"
+            + (step.PreviousSpec is null
+                ? " con la configuración del despliegue NUEVO: la que tenía no se pudo leer del satélite."
+                : " con la configuración que tenía."),
             clock.UtcNow);
         try
         {
-            var env = await ResolveEnvAsync(instance, ct).ConfigureAwait(false);
+            if (deployment.FailedAtStage is DeploymentStatus.Swapping)
+            {
+                // Aquí el contenedor nuevo sigue en pie y ocupa el nombre: sin retirarlo, el run choca.
+                await TryRemoveContainerAsync(instance.TargetVmId, instance.ContainerName, ct).ConfigureAwait(false);
+            }
+            var restoreSpec = step.PreviousSpec is not null
+                ? step.BuildRestoreSpec(null)
+                : step.BuildRestoreSpec(new RunSpec(
+                    ContainerName: instance.ContainerName,
+                    ImageRef: deployment.NewImageRef,
+                    Env: await ResolveEnvAsync(instance, ct).ConfigureAwait(false),
+                    Ports: BuildPortBindings(instance),
+                    Volumes: [],
+                    Command: null,
+                    Healthcheck: null,
+                    NetworkName: _appNetwork,
+                    RestartPolicy: "unless-stopped"));
             var result = await satelliteClient
-                .SendRunAsync(instance.TargetVmId,
-                    new RunSpec(
-                        ContainerName: instance.ContainerName,
-                        ImageRef: deployment.OldImageRef ?? string.Empty,
-                        Env: env,
-                        Ports: BuildPortBindings(instance),
-                        Volumes: [],
-                        Command: null,
-                        Healthcheck: null,
-                        NetworkName: _appNetwork,
-                        RestartPolicy: "unless-stopped"),
-                    pullFrom: null,
-                    ct: ct)
+                .SendRunAsync(instance.TargetVmId, restoreSpec!, pullFrom: null, ct: ct)
                 .ConfigureAwait(false);
             if (result.Success)
             {

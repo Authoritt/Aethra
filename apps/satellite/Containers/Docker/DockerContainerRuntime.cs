@@ -341,14 +341,16 @@ public sealed partial class DockerContainerRuntime : IContainerRuntime, IDisposa
             {
                 var key = string.Create(CultureInfo.InvariantCulture, $"{p.ContainerPort}/{p.Protocol.ToLowerInvariant()}");
                 exposedPorts[key] = default;
-                portBindings[key] = new List<global::Docker.DotNet.Models.PortBinding>
+                // Un mismo puerto puede publicarse en varias interfaces: se acumulan, no se pisan.
+                if (!portBindings.TryGetValue(key, out var hostBindings))
                 {
-                    new()
-                    {
-                        HostIP = string.IsNullOrWhiteSpace(p.HostIp) ? "127.0.0.1" : p.HostIp,
-                        HostPort = p.HostPort?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
-                    },
-                };
+                    portBindings[key] = hostBindings = [];
+                }
+                hostBindings.Add(new global::Docker.DotNet.Models.PortBinding
+                {
+                    HostIP = string.IsNullOrWhiteSpace(p.HostIp) ? "127.0.0.1" : p.HostIp,
+                    HostPort = p.HostPort?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
+                });
             }
 
             var binds = spec.Volumes
@@ -750,9 +752,14 @@ public sealed partial class DockerContainerRuntime : IContainerRuntime, IDisposa
             Status: c.Status ?? string.Empty,
             ExposedPorts: c.Ports is { Count: > 0 }
                 ? [.. c.Ports.Select(p => (int)p.PrivatePort)]
-                : []))
+                : [],
+            ImageId: string.IsNullOrWhiteSpace(c.ImageID) ? null : c.ImageID))
             .ToList();
     }
+
+    public async Task<RunSpec> InspectContainerAsync(string nameOrId, CancellationToken ct)
+        => EffectiveRunSpec.FromDocker(
+            await _client.Containers.InspectContainerAsync(nameOrId, ct).ConfigureAwait(false));
 
     public async Task<IReadOnlyList<VmContainerInfo>> ListContainerStatsAsync(CancellationToken ct)
     {
@@ -911,9 +918,9 @@ public sealed partial class DockerContainerRuntime : IContainerRuntime, IDisposa
             await _client.Images.InspectImageAsync(imageRef, ct);
             return; // ya está local
         }
-        catch (DockerImageNotFoundException)
+        catch (DockerImageNotFoundException) when (!imageRef.StartsWith("sha256:", StringComparison.Ordinal))
         {
-            // Caemos al pull anónimo.
+            // Caemos al pull anónimo. Un ID de imagen no se puede descargar: si falta, se informa tal cual.
         }
 
         var (fromImage, tag) = SplitImageRef(imageRef);

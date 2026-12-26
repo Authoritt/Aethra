@@ -290,8 +290,8 @@ public sealed class NativeDeployRunner(
                     v.ReadOnly))
                 .ToList();
 
-            // OT-006 — la spec se arma ANTES del remove (es cálculo puro, sin I/O) para que el
-            // restore pueda reusar EXACTAMENTE la misma spec cambiando solo la imagen.
+            // OT-006 — la spec se arma ANTES del remove (es cálculo puro, sin I/O): el restore la usa
+            // como último recurso si no se pudo leer la configuración del contenedor previo.
             var spec = new RunSpec(
                 ContainerName: containerName,
                 ImageRef: image,
@@ -326,7 +326,14 @@ public sealed class NativeDeployRunner(
                     replacements, specsByService, ct).ConfigureAwait(false));
                 return Fail(abortError, hostname, warnings);
             }
-            var replacement = decision.Replacement!;
+            // gh#104 — la configuración del contenedor previo solo se puede leer mientras existe.
+            var (replacement, inspectWarning) = await PreviousRevisionInspector.CaptureConfigurationAsync(
+                satellite, instance.TargetVmId, decision.Replacement!, ct).ConfigureAwait(false);
+            if (inspectWarning is not null)
+            {
+                warnings.Add(inspectWarning);
+                deployment.AppendLog(DeploymentLogLevel.Warn, "starting", inspectWarning, clock.UtcNow);
+            }
             replacements.Add(replacement);
             if (deployment.OldContainerId is null && replacement.PreviousContainerId is { } previousId)
             {
@@ -1251,7 +1258,8 @@ public sealed class NativeDeployRunner(
     /// <summary>
     /// OT-006 <c>#49</c>/<c>#50</c> — deshace los reemplazos ya aplicados cuando el rollout falla:
     /// por cada servicio ya sustituido retira el contenedor nuevo y vuelve a levantar la imagen
-    /// previa con la MISMA spec. El plan (qué y en qué orden) lo decide
+    /// previa (por ID, <c>gh#103</c>) con la configuración que tenía (<c>gh#104</c>), no con la del
+    /// despliegue que ha fallado. El plan (qué y en qué orden) lo decide
     /// <see cref="NativeRolloutPlanner.PlanRollback"/>; aquí solo se ejecuta el I/O.
     ///
     /// <para>
@@ -1308,7 +1316,8 @@ public sealed class NativeDeployRunner(
                 attempted++;
                 notes.Add((DeploymentLogLevel.Error,
                     $"rollback: '{step.ServiceName}' NO se puede restaurar: su imagen previa y la nueva son la misma "
-                    + $"referencia ({step.RestoreImageRef}), que ya apunta a la revisión recién construida. "
+                    + $"referencia ({step.RestoreImageRef}), que ya apunta a la revisión recién construida, y el satélite "
+                    + "no informó el ID de la previa (actualiza el satélite de esa VM). "
                     + "Restaurarla relanzaría exactamente lo que acaba de fallar; requiere intervención manual."));
                 log.LogError("native-deploy rollback: {Container} NO restaurable (tag mutable {Image})",
                     step.ContainerName, step.RestoreImageRef);
@@ -1316,7 +1325,7 @@ public sealed class NativeDeployRunner(
             }
 
             attempted++;
-            if (!specsByService.TryGetValue(step.ServiceName, out var spec))
+            if (step.BuildRestoreSpec(specsByService.GetValueOrDefault(step.ServiceName)) is not { } restoreSpec)
             {
                 notes.Add((DeploymentLogLevel.Error,
                     $"rollback: no hay spec registrada para '{step.ServiceName}'; {step.ContainerName} NO se pudo restaurar."));
@@ -1328,21 +1337,23 @@ public sealed class NativeDeployRunner(
                 // Retirar el contenedor nuevo libera el nombre y los puertos publicados; sin esto el
                 // run de la imagen previa chocaría con el nombre ya tomado.
                 await satellite.SendRemoveAsync(vmId, step.ContainerName, force: true, ct).ConfigureAwait(false);
-                var restoreSpec = spec with { ImageRef = step.RestoreImageRef! };
                 var run = await satellite.SendRunAsync(vmId, restoreSpec, pullFrom: null, ct).ConfigureAwait(false);
                 if (run.Success)
                 {
                     restored++;
                     restoredNames.Add(step.ContainerName);
                     notes.Add((DeploymentLogLevel.Warn,
-                        $"rollback: '{step.ServiceName}' restaurado a la revisión previa {step.RestoreImageRef}."));
-                    log.LogWarning("native-deploy rollback: {Container} restaurado a {Image}",
-                        step.ContainerName, step.RestoreImageRef);
+                        $"rollback: '{step.ServiceName}' restaurado a la revisión previa {step.RestoreImageLabel} "
+                        + (step.PreviousSpec is null
+                            ? "con la configuración del despliegue NUEVO: la que tenía no se pudo leer del satélite."
+                            : "con la configuración que tenía.")));
+                    log.LogWarning("native-deploy rollback: {Container} restaurado a {Image} (config previa: {PreviousConfig})",
+                        step.ContainerName, step.RestoreImageLabel, step.PreviousSpec is not null);
                 }
                 else
                 {
                     notes.Add((DeploymentLogLevel.Error,
-                        $"rollback: '{step.ServiceName}' NO se pudo restaurar a {step.RestoreImageRef}: {run.ErrorMessage}"));
+                        $"rollback: '{step.ServiceName}' NO se pudo restaurar a {step.RestoreImageLabel}: {run.ErrorMessage}"));
                     log.LogError("native-deploy rollback: {Container} NO restaurado: {Err}",
                         step.ContainerName, run.ErrorMessage);
                 }

@@ -123,6 +123,16 @@ public sealed class SignalRSatelliteRpcClient : ISatelliteRpcClient, ISatelliteR
         return resp.Containers;
     }
 
+    public async Task<RunSpec> SendInspectContainerAsync(
+        string vmId, string containerNameOrId, CancellationToken ct)
+    {
+        var correlationId = NewCorrelationId();
+        var resp = await SendAndAwaitAsync<InspectContainerResponse>(
+            vmId, correlationId, "InspectContainer",
+            new InspectContainerRequest(correlationId, containerNameOrId), _defaultTimeout, ct).ConfigureAwait(false);
+        return resp.Spec;
+    }
+
     public async Task<ExecResult> SendExecAsync(
         string vmId, string containerNameOrId, string command, int timeoutSeconds, CancellationToken ct)
     {
