@@ -1,10 +1,13 @@
 using Aethra.Modules.Services.Domain;
+using Aethra.Modules.Services.Infrastructure;
 using Aethra.Modules.Services.Infrastructure.Provisioning;
 using Aethra.Modules.Services.Infrastructure.Reconciliation;
 using Aethra.Modules.Services.UseCases.Commands;
 using Aethra.Shared.Contracts.Services;
 using Aethra.Shared.Kernel.Results;
 using FluentAssertions;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace Aethra.Modules.Services.Tests;
@@ -104,6 +107,29 @@ public sealed class DurableBindingRevocationTests(ServicesPostgreSqlFixture post
         host.World.Provisioner.RevokeCalls.Should().Be(1);
         results.Should().OnlyContain(r => r.IsSuccess);
         (await host.LoadAsync(id)).Status.Should().Be(ServiceBindingStatus.Revoked);
+    }
+
+    [RequiresContainerRuntimeFact]
+    public async Task Replica_with_a_stale_copy_does_not_repeat_the_attempt()
+    {
+        await using var host = await BindingTestHost.CreateAsync(postgres);
+        await using var replica = host.Restart();
+        var id = (await host.CreateBindingAsync(await host.SeedServiceAsync())).Value.Id;
+
+        // La réplica lee el binding, y antes de que lo tome ya lo ha revocado otro proceso.
+        var attempted = await replica.InScopeAsync(async sp =>
+        {
+            var db = sp.GetRequiredService<ServicesDbContext>();
+            var stale = (await db.ServiceBindings.ToListAsync()).Single();
+            await host.RevokeAsync(id);
+            stale.RequestRevoke(host.World.Clock.UtcNow);
+            var won = await sp.GetRequiredService<BindingRevoker>().AttemptAsync(stale, default);
+            stale.RevokedAt.Should().NotBeNull("al perder se recarga lo que hizo el otro");
+            return won;
+        });
+
+        attempted.Should().BeFalse();
+        host.World.Provisioner.RevokeCalls.Should().Be(1);
     }
 
     [RequiresContainerRuntimeFact]

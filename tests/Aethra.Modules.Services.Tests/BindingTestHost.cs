@@ -118,7 +118,7 @@ internal sealed class BindingTestHost : IAsyncDisposable
     public Task<T> QueryAsync<T>(Func<ServicesDbContext, Task<T>> query)
         => InScopeAsync(sp => query(sp.GetRequiredService<ServicesDbContext>()));
 
-    private async Task<T> InScopeAsync<T>(Func<IServiceProvider, Task<T>> action)
+    public async Task<T> InScopeAsync<T>(Func<IServiceProvider, Task<T>> action)
     {
         await using var scope = _provider.CreateAsyncScope();
         return await action(scope.ServiceProvider);

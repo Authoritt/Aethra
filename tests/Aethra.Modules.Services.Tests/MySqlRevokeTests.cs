@@ -17,12 +17,28 @@ public sealed class MySqlRevokeTests : IAsyncLifetime
         ? new ContainerBuilder().WithImage("mariadb:11.4")
             .WithEnvironment("MARIADB_ROOT_PASSWORD", "root")
             .WithPortBinding(3306, assignRandomHostPort: true)
-            .WithWaitStrategy(Wait.ForUnixContainer().UntilCommandIsCompleted(
-                "healthcheck.sh", "--connect", "--innodb_initialized"))
             .Build()
         : null;
 
-    public Task InitializeAsync() => _container?.StartAsync() ?? Task.CompletedTask;
+    public async Task InitializeAsync()
+    {
+        if (_container is null) { return; }
+        await _container.StartAsync();
+        // MariaDB no abre red hasta terminar de inicializarse, así que poder entrar es la señal de que está
+        // lista. Preguntarlo por la API del contenedor cada segundo falla con el equipo cargado.
+        for (var deadline = DateTime.UtcNow.AddMinutes(2); ; await Task.Delay(500))
+        {
+            try
+            {
+                await ExecuteAsync("SELECT 1");
+                return;
+            }
+            catch (MySqlException) when (DateTime.UtcNow < deadline)
+            {
+            }
+        }
+    }
+
     public Task DisposeAsync() => _container?.DisposeAsync().AsTask() ?? Task.CompletedTask;
 
     [RequiresContainerRuntimeFact]
