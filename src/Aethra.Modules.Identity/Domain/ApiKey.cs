@@ -31,7 +31,10 @@ public sealed class ApiKey : AggregateRoot<ApiKeyId>
 
     public DateTimeOffset CreatedAt { get; private set; }
 
-    /// <summary>Última vez que la key fue presentada y validada con éxito.</summary>
+    /// <summary>
+    /// Último uso validado con éxito. Aproximado: se persiste por lotes (ver
+    /// <c>IdentityOptions.ApiKeyLastUsedFlushSeconds</c>), no en cada petición.
+    /// </summary>
     public DateTimeOffset? LastUsedAt { get; private set; }
 
     /// <summary>Si está seteado, la key fue revocada manualmente y no autentica.</summary>
@@ -118,7 +121,14 @@ public sealed class ApiKey : AggregateRoot<ApiKeyId>
         return apiKey;
     }
 
-    public void MarkUsed(DateTimeOffset now) => LastUsedAt = now;
+    /// <summary>Avanza <see cref="LastUsedAt"/>; nunca lo retrasa (otra réplica pudo persistir un uso posterior).</summary>
+    public void MarkUsed(DateTimeOffset usedAt)
+    {
+        if (LastUsedAt is null || usedAt > LastUsedAt)
+        {
+            LastUsedAt = usedAt;
+        }
+    }
 
     public void Revoke(DateTimeOffset now)
     {

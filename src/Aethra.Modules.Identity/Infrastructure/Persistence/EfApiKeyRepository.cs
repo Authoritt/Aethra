@@ -8,8 +8,8 @@ internal sealed class EfApiKeyRepository(IdentityDbContext db) : IApiKeyReposito
     public Task<ApiKey?> FindByHashAsync(byte[] hash, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(hash);
-        // AsNoTracking porque el handler de auth no muta nada; el MarkUsed se hace
-        // en una fire-and-forget aparte (ver AethraApiKeyAuthHandler) con su propio scope.
+        // AsNoTracking porque el handler de auth no muta nada; el MarkUsed lo
+        // hace aparte ApiKeyUsageFlushWorker, por lotes y con su propio scope.
         return db.ApiKeys
             .AsNoTracking()
             .FirstOrDefaultAsync(k => k.KeyHash == hash, ct);

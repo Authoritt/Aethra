@@ -61,6 +61,14 @@ public sealed class IdentityOptions
     /// sin consultar la base de datos.
     /// </summary>
     public int SessionValidationIntervalSeconds { get; set; }
+
+    /// <summary>
+    /// Cada cuántos segundos se persiste <c>LastUsedAt</c> de las API keys usadas (#90). Es
+    /// telemetría aproximada, no auditoría: el valor visible puede ir atrasado hasta este intervalo
+    /// (más lo que tarde la escritura), y cada key genera como mucho una escritura por intervalo y
+    /// réplica. Se acota a 1–3600.
+    /// </summary>
+    public int ApiKeyLastUsedFlushSeconds { get; set; } = 60;
 }
 
 public sealed class AuthenticationRateLimitOptions
