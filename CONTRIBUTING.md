@@ -32,6 +32,7 @@ Migrations are applied on boot — you do not need a separate migration step to 
 ```bash
 dotnet build Aethra.slnx          # must be clean
 dotnet test  Aethra.slnx          # architecture fences + unit + integration
+node scripts/check-doc-links.mjs  # links between the docs, if you touched any
 ```
 
 Integration tests use Testcontainers, so they need a working Docker/Podman daemon. If you cannot run

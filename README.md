@@ -175,9 +175,9 @@ on each machine you want Aethra to manage, and you install it from the UI once t
 
 Two things worth knowing before you point this at anything real:
 
-- The API container mounts `/var/run/docker.sock`. That is what lets Aethra build and run your
-  containers, and it is also root-equivalent access to the host. It is the same trade every
-  Docker-based deploy tool makes, but you should make it knowingly.
+- The API container mounts `/var/run/docker.sock`, which is root-equivalent access to the host. Read
+  the [deployment security guide](deploy/README.md) first: it covers that socket and how to run without
+  it, TLS and public URLs, which volumes and keys to back up, and upgrades.
 - Compose refuses to start without both passwords set. There is no `changeme` fallback.
 
 > **Honesty note:** this compose was wired on 2026-07-31. It is statically consistent with the
