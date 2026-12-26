@@ -71,6 +71,17 @@ internal sealed class ServiceBindingConfiguration : IEntityTypeConfiguration<Ser
         builder.Property(b => b.RevokedAt).HasColumnName("revoked_at");
         builder.Property(b => b.LastRotatedAt).HasColumnName("last_rotated_at");
 
+        // Operación pendiente sobre el servicio externo y su reintento.
+        builder.Property(b => b.RevokeRequestedAt).HasColumnName("revoke_requested_at");
+        builder.Property(b => b.OperationAttempts).HasColumnName("operation_attempts").IsRequired();
+        builder.Property(b => b.NextAttemptAt).HasColumnName("next_attempt_at");
+        builder.Property(b => b.LeaseUntil).HasColumnName("lease_until");
+        builder.Property(b => b.LastErrorCode)
+            .HasColumnName("last_error_code").HasMaxLength(ServiceBinding.MaxErrorCodeLength);
+        builder.Property(b => b.LastError)
+            .HasColumnName("last_error").HasMaxLength(ServiceBinding.MaxErrorLength);
+        builder.Property(b => b.Revision).HasColumnName("revision").IsRequired().IsConcurrencyToken();
+
         // Unicidad parcial: solo un binding activo por (instance, service). Bindings revocados
         // se preservan para auditoria/rotacion historica, asi que filtramos por revoked_at IS NULL.
         builder.HasIndex(b => new { b.InstanceId, b.ServiceId })

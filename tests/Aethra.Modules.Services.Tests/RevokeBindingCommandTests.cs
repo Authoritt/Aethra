@@ -2,6 +2,7 @@ using Aethra.Modules.Services.Domain;
 using Aethra.Modules.Services.Infrastructure;
 using Aethra.Modules.Services.Infrastructure.Binding;
 using Aethra.Modules.Services.Infrastructure.Provisioning;
+using Aethra.Modules.Services.Infrastructure.Reconciliation;
 using Aethra.Modules.Services.UseCases.Commands;
 using Aethra.Shared.Contracts.Projects;
 using Aethra.Shared.Contracts.Services;
@@ -35,8 +36,7 @@ public sealed class RevokeBindingCommandTests
 
         var provisioner = new RecordingProvisioner(ServiceType.Redis, RevokeOutcome: new(true, null, null));
         var envWriter = new RecordingEnvVarWriter();
-        var handler = new RevokeBindingHandler(db, [provisioner], new StaticBindingCodec(),
-            envWriter, new FixedClock(Now.AddMinutes(2)), NullLogger<RevokeBindingHandler>.Instance);
+        var handler = NewHandler(db, provisioner, envWriter);
 
         var result = await handler.Handle(new RevokeBindingCommand(binding.Id.ToString()), CancellationToken.None);
 
@@ -46,8 +46,15 @@ public sealed class RevokeBindingCommandTests
         (await db.ServiceBindings.SingleAsync()).RevokedAt.Should().Be(Now.AddMinutes(2));
     }
 
-    [Fact]
-    public async Task Revoke_succeeds_locally_only_when_remote_revoke_cannot_connect()
+    /// <summary>
+    /// GH-71: ningún fallo del servicio, tampoco "no pude conectar", da la credencial por retirada.
+    /// </summary>
+    [Theory]
+    [InlineData("redis.connect_failed", "UnableToConnect")]
+    [InlineData("postgres.revoke_failed", "could not connect")]
+    [InlineData("rabbit.http_error", "connection refused")]
+    [InlineData("redis.acl_failed", "NOPERM this user has no permissions")]
+    public async Task Remote_failure_never_ends_as_revoked(string code, string message)
     {
         await using var db = NewDb();
         var service = ManagedService.Adopt("redis", "Redis", ServiceType.Redis, "7", "vm_1", "redis",
@@ -60,42 +67,29 @@ public sealed class RevokeBindingCommandTests
         db.ServiceBindings.Add(binding);
         await db.SaveChangesAsync();
 
-        var provisioner = new RecordingProvisioner(ServiceType.Redis, RevokeOutcome: new(false, "redis.connect_failed", "UnableToConnect"));
+        var provisioner = new RecordingProvisioner(ServiceType.Redis, RevokeOutcome: new(false, code, message));
         var envWriter = new RecordingEnvVarWriter();
-        var handler = new RevokeBindingHandler(db, [provisioner], new StaticBindingCodec(),
-            envWriter, new FixedClock(Now.AddMinutes(2)), NullLogger<RevokeBindingHandler>.Instance);
 
-        var result = await handler.Handle(new RevokeBindingCommand(binding.Id.ToString()), CancellationToken.None);
+        var result = await NewHandler(db, provisioner, envWriter)
+            .Handle(new RevokeBindingCommand(binding.Id.ToString()), CancellationToken.None);
 
         result.IsSuccess.Should().BeTrue();
+        result.Value.Status.Should().Be("revoke_failed");
         provisioner.RevokeCalls.Should().Be(1);
         envWriter.RemovedSources.Should().ContainSingle($"binding:{binding.Id}");
-        (await db.ServiceBindings.SingleAsync()).RevokedAt.Should().Be(Now.AddMinutes(2));
+        var stored = await db.ServiceBindings.SingleAsync();
+        stored.RevokedAt.Should().BeNull();
+        stored.LastErrorCode.Should().Be(code);
+        stored.LastError.Should().Be(message);
+        stored.NextAttemptAt.Should().Be(Now.AddMinutes(3));
     }
 
-    [Fact]
-    public async Task Revoke_still_blocks_when_remote_revoke_fails_for_non_connection_reason()
+    private static RevokeBindingHandler NewHandler(ServicesDbContext db, IServiceProvisioner provisioner,
+        IEnvVarWriter envWriter)
     {
-        await using var db = NewDb();
-        var service = ManagedService.Adopt("redis", "Redis", ServiceType.Redis, "7", "vm_1", "redis",
-            "redis:7-alpine", 6379, "aethra-net", [1], Now);
-        var binding = ServiceBinding.Create(service.Id, "inst_1", "app", [2],
-            BindingPermissions.ReadWrite, null, null, Now);
-        binding.MarkProvisioned(Now);
-
-        db.ManagedServices.Add(service);
-        db.ServiceBindings.Add(binding);
-        await db.SaveChangesAsync();
-
-        var provisioner = new RecordingProvisioner(ServiceType.Redis, RevokeOutcome: new(false, "redis.acl_failed", "NOPERM this user has no permissions"));
-        var handler = new RevokeBindingHandler(db, [provisioner], new StaticBindingCodec(),
-            new RecordingEnvVarWriter(), new FixedClock(Now.AddMinutes(2)), NullLogger<RevokeBindingHandler>.Instance);
-
-        var result = await handler.Handle(new RevokeBindingCommand(binding.Id.ToString()), CancellationToken.None);
-
-        result.IsFailure.Should().BeTrue();
-        provisioner.RevokeCalls.Should().Be(1);
-        (await db.ServiceBindings.SingleAsync()).RevokedAt.Should().BeNull();
+        var clock = new FixedClock(Now.AddMinutes(2));
+        return new RevokeBindingHandler(db, new BindingRevoker(db, [provisioner], new StaticBindingCodec(), envWriter,
+            clock, NullLogger<BindingRevoker>.Instance), clock);
     }
 
     private static ServicesDbContext NewDb()

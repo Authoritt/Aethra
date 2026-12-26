@@ -656,6 +656,9 @@
       "migrations_hook": "migrations hook",
       "label_resource": "Resource",
       "label_env_prefix": "Env prefix",
+      "binding_revoke_pending": "Revocation pending",
+      "binding_revoke_failed": "Revocation failed: the credential may still be active",
+      "binding_next_attempt": "Next attempt:",
       "label_app_id": "Application ID"
     },
     "routes_list": {

@@ -77,16 +77,29 @@ internal sealed class CreateBindingHandler(
         }
 
         // Convención: solo un binding activo por (svc, instance).
-        var existing = await db.ServiceBindings.AnyAsync(
+        var existing = await db.ServiceBindings.FirstOrDefaultAsync(
             b => b.ServiceId == svc.Id && b.InstanceId == request.InstanceId && b.RevokedAt == null,
             cancellationToken);
-        if (existing)
+        if (existing?.RevokeRequestedAt is not null)
+        {
+            return Error.Conflict("binding.revocation_pending",
+                "El binding anterior de esta instance+service aún se está revocando. Espera a que termine.");
+        }
+        if (existing is not null)
         {
             return Error.Conflict("binding.duplicate",
                 "Ya existe un binding activo para esta instance+service. Revoca el anterior primero.");
         }
 
         var resourceName = (request.ResourceName ?? instance.Slug).Trim();
+        // El usuario y el recurso externos salen de este nombre: dos bindings vivos con el mismo se pisarían
+        // la contraseña, y revocar uno (también desde un reintento) borraría lo del otro.
+        if (await db.ServiceBindings.AnyAsync(
+            b => b.ServiceId == svc.Id && b.ResourceName == resourceName && b.RevokedAt == null, cancellationToken))
+        {
+            return Error.Conflict("binding.resource_in_use",
+                $"El recurso '{resourceName}' ya lo usa otro binding de este servicio. Elige otro ResourceName.");
+        }
         var username = $"{resourceName}_user";
         var password = CredentialsGenerator.GeneratePassword(32);
         var newCreds = new BindingCredentials(username, password);

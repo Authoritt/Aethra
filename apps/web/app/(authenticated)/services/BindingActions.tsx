@@ -14,13 +14,16 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { ApiError, api } from "@/lib/api";
+import type { ServiceBindingDto } from "@/lib/types";
 
 export function BindingActions({
   bindingId,
   appLabel,
+  revoking,
 }: {
   bindingId: string;
   appLabel: string;
+  revoking: boolean;
 }) {
   const router = useRouter();
   const [loading, setLoading] = useState<"rotate" | "revoke" | null>(null);
@@ -33,8 +36,18 @@ export function BindingActions({
         await api(`/api/bindings/${bindingId}/rotate`, { method: "POST" });
         toast.success("Credenciales rotadas. Redeploy la application para aplicar.");
       } else {
-        await api(`/api/bindings/${bindingId}`, { method: "DELETE" });
-        toast.success("Binding revocado");
+        // 204 = revocado; 202 = guardado y reintentándose, la credencial puede seguir viva.
+        const pending = await api<ServiceBindingDto | null>(
+          `/api/bindings/${bindingId}`,
+          { method: "DELETE" },
+        );
+        if (pending) {
+          toast.warning(
+            `Revocación pendiente: ${pending.lastError ?? "el servicio aún no la confirma"}. Se reintentará automáticamente.`,
+          );
+        } else {
+          toast.success("Binding revocado");
+        }
       }
       router.refresh();
     } catch (e) {
@@ -60,7 +73,7 @@ export function BindingActions({
           variant="outline"
           size="sm"
           onClick={() => setConfirm("rotate")}
-          disabled={loading !== null}
+          disabled={loading !== null || revoking}
         >
           {loading === "rotate" ? (
             <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -77,7 +90,7 @@ export function BindingActions({
           disabled={loading !== null}
         >
           <Trash2 className="mr-2 h-4 w-4" />
-          Revocar
+          {revoking ? "Reintentar" : "Revocar"}
         </Button>
       </div>
 

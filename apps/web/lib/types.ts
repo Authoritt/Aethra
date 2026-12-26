@@ -333,7 +333,20 @@ export interface ServiceBindingDto {
   provisionedAt: string | null;
   revokedAt: string | null;
   lastRotatedAt: string | null;
+  status: ServiceBindingStatus;
+  revokeRequestedAt: string | null;
+  operationAttempts: number;
+  nextAttemptAt: string | null;
+  lastErrorCode: string | null;
+  lastError: string | null;
 }
+
+export type ServiceBindingStatus =
+  | "provisioning"
+  | "ready"
+  | "revoke_pending"
+  | "revoke_failed"
+  | "revoked";
 
 export interface CreateServiceRequest {
   templateId: string;
@@ -1641,6 +1654,7 @@ export interface DataServiceBindingOverviewDto {
   provisionedAt: string | null;
   revokedAt: string | null;
   lastRotatedAt: string | null;
+  lastError: string | null;
 }
 
 export interface DataServiceOverviewDto {

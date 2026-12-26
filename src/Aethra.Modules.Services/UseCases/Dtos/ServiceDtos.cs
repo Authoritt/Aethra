@@ -59,7 +59,13 @@ public sealed record ServiceBindingDto(
     DateTimeOffset CreatedAt,
     DateTimeOffset? ProvisionedAt,
     DateTimeOffset? RevokedAt,
-    DateTimeOffset? LastRotatedAt);
+    DateTimeOffset? LastRotatedAt,
+    string Status,
+    DateTimeOffset? RevokeRequestedAt,
+    int OperationAttempts,
+    DateTimeOffset? NextAttemptAt,
+    string? LastErrorCode,
+    string? LastError);
 
 public sealed record ServiceBackupDto(
     string Id,

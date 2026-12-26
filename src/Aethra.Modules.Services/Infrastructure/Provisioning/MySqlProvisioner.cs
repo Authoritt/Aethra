@@ -122,8 +122,10 @@ public partial class MySqlProvisioner : IServiceProvisioner
         {
             await using var conn = await OpenAdminAsync(service, cancellationToken).ConfigureAwait(false);
             await TryExecuteAsync(conn, $"REVOKE ALL PRIVILEGES, GRANT OPTION FROM {user}@'%'", cancellationToken).ConfigureAwait(false);
-            await TryExecuteAsync(conn, $"DROP USER IF EXISTS {user}@'%'", cancellationToken).ConfigureAwait(false);
-            await TryExecuteAsync(conn, $"DROP DATABASE IF EXISTS {db}", cancellationToken).ConfigureAwait(false);
+            // Sin tolerar errores: IF EXISTS ya cubre el "no estaba", y tragarse otro fallo daría por revocada
+            // una credencial que sigue sirviendo.
+            await ExecuteAsync(conn, $"DROP USER IF EXISTS {user}@'%'", cancellationToken).ConfigureAwait(false);
+            await ExecuteAsync(conn, $"DROP DATABASE IF EXISTS {db}", cancellationToken).ConfigureAwait(false);
             await TryExecuteAsync(conn, "FLUSH PRIVILEGES", cancellationToken).ConfigureAwait(false);
             return new RevokeOutcome(true, null, null);
         }

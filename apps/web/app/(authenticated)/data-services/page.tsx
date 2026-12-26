@@ -200,9 +200,11 @@ function StatusBadge({ status }: { status: string }) {
   const variant =
     normalized === "ready"
       ? "success"
-      : normalized === "failed" || normalized === "revoked"
+      : normalized === "failed" ||
+          normalized === "revoked" ||
+          normalized === "revoke_failed"
         ? "destructive"
-        : normalized === "provisioning"
+        : normalized === "provisioning" || normalized === "revoke_pending"
           ? "warning"
           : "outline";
   return <Badge variant={variant} className="font-mono text-[10px] uppercase">{status}</Badge>;

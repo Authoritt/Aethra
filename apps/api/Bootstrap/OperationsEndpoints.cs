@@ -15,6 +15,7 @@ using Aethra.Modules.Projects.Infrastructure;
 using Aethra.Modules.Proxy.Domain;
 using Aethra.Modules.Proxy.Infrastructure;
 using Aethra.Modules.Proxy.UseCases.Routes.Commands;
+using Aethra.Modules.Services.Domain;
 using Aethra.Modules.Services.Infrastructure;
 using Aethra.Modules.Vms.Infrastructure;
 using Aethra.Shared.Kernel.Ids;
@@ -1231,6 +1232,8 @@ public static class OperationsEndpoints
                 permissions = b.Permissions.ToString(),
                 envVarPrefix = b.InjectedEnvVarPrefix,
                 hasMigrationsHook = b.MigrationsHook != null,
+                status = b.Status.ToWireName(),
+                b.LastError,
                 b.CreatedAt,
                 b.ProvisionedAt,
                 b.RevokedAt,
@@ -1273,11 +1276,12 @@ public static class OperationsEndpoints
                     binding.permissions,
                     binding.envVarPrefix,
                     binding.hasMigrationsHook,
-                    binding.ProvisionedAt is not null && binding.RevokedAt is null ? "ready" : binding.RevokedAt is not null ? "revoked" : "provisioning",
+                    binding.status,
                     binding.CreatedAt,
                     binding.ProvisionedAt,
                     binding.RevokedAt,
-                    binding.LastRotatedAt);
+                    binding.LastRotatedAt,
+                    binding.LastError);
             }).ToList();
 
             return new DataServiceOverviewDto(
@@ -1451,6 +1455,7 @@ public static class OperationsEndpoints
         ProxyDbContext proxyDb,
         MonitoringDbContext monitoringDb,
         VmsDbContext vmsDb,
+        ServicesDbContext servicesDb,
         IMediator mediator,
         IConfiguration configuration,
         ILoggerFactory loggerFactory,
@@ -1460,6 +1465,7 @@ public static class OperationsEndpoints
         var vms = await LoadVms(vmsDb, ct);
         var configRows = await LoadOperationalConfigRows(projectsDb, ct);
         var issues = new List<OperationalIssueDto>();
+        await AddBindingIssuesAsync(issues, servicesDb, snapshot, ct);
 
         foreach (var env in snapshot.Instances)
         {
@@ -2580,6 +2586,37 @@ public static class OperationsEndpoints
             || value.Equals("down", StringComparison.OrdinalIgnoreCase) && string.Equals(row.MonitorStatus, "Down", StringComparison.OrdinalIgnoreCase)
             || value.Equals("up", StringComparison.OrdinalIgnoreCase) && string.Equals(row.MonitorStatus, "Up", StringComparison.OrdinalIgnoreCase));
 
+    private static async Task AddBindingIssuesAsync(List<OperationalIssueDto> issues, ServicesDbContext servicesDb,
+        OpsSnapshot snapshot, CancellationToken ct)
+    {
+        var failed = await servicesDb.ServiceBindings.AsNoTracking()
+            .Where(b => b.RevokedAt == null && b.LastErrorCode != null)
+            .OrderBy(b => b.CreatedAt)
+            .ToListAsync(ct)
+            .ConfigureAwait(false);
+        foreach (var binding in failed.Where(b => b.Status == ServiceBindingStatus.RevokeFailed))
+        {
+            var env = snapshot.Instances.FirstOrDefault(i => i.id == binding.InstanceId);
+            var app = env is null ? null : snapshot.Templates.GetValueOrDefault(env.templateId);
+            var client = env is null ? null : snapshot.Clients.GetValueOrDefault(env.clientId);
+            issues.Add(new OperationalIssueDto(
+                $"binding:{binding.Id}:revocation_failed",
+                "binding.revocation_failed",
+                "critical",
+                $"Credential of '{binding.ResourceName}' may still be valid: {binding.LastErrorCode}",
+                "ServiceBinding",
+                binding.Id.ToString(),
+                env?.id,
+                app?.id,
+                app?.name,
+                client?.displayName,
+                env?.environment,
+                binding.RevokeRequestedAt,
+                "Check the service; revocation is retried automatically",
+                $"/services/{binding.ServiceId}"));
+        }
+    }
+
     private static OperationalIssueDto Issue(string code, string severity, string title, string envId, string? appId, string? appName, string? tenantName, string env, DateTimeOffset? seenAt)
         => new(
             $"{envId}:{code}",
@@ -3428,7 +3465,8 @@ public static class OperationsEndpoints
         DateTimeOffset CreatedAt,
         DateTimeOffset? ProvisionedAt,
         DateTimeOffset? RevokedAt,
-        DateTimeOffset? LastRotatedAt);
+        DateTimeOffset? LastRotatedAt,
+        string? LastError);
 
     public sealed record OperationalIssueDto(
         string Id,
