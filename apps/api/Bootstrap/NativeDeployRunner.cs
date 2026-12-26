@@ -75,6 +75,14 @@ public sealed class NativeDeployRunner(
     // el deploy crea automáticamente el DNS record del hostname (best-effort). Null = no auto-DNS.
     private readonly string? _tunnelCname = config["NativeDeploy:TunnelCname"];
 
+    // gh#51 — cadencia y espera mínima del healthcheck. Las esperas largas salen de ReadinessRules.
+    private static readonly TimeSpan HealthPollInterval = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan RolloutMinimumWait = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan RestoreMinimumWait = TimeSpan.FromSeconds(10);
+
+    /// <summary>Espera entre consultas de salud. Sustituible para que los tests no duerman.</summary>
+    internal Func<TimeSpan, CancellationToken, Task> Delay { get; init; } = Task.Delay;
+
     public async Task<NativeDeployResult> DeployAsync(
         string instanceId,
         string? hostnameOverride,
@@ -213,6 +221,17 @@ public sealed class NativeDeployRunner(
         // La foto lleva su fiabilidad: si no se pudo tomar, DecideReplacement aborta ANTES de borrar.
         var snapshotBefore = await TakeContainerSnapshotAsync(instance.TargetVmId, ct).ConfigureAwait(false);
 
+        // gh#51 — el healthcheck de la instancia se asigna mirando TODOS los servicios del template.
+        var readiness = ReadinessRules.Assign(
+            instance.Healthcheck,
+            instance.PrimaryContainerPort,
+            [.. allTemplateServices.Select(s => new ReadinessCandidate(s.Name, s.Port))]);
+        if (readiness.Warning is { } readinessWarning)
+        {
+            warnings.Add(readinessWarning);
+            deployment.AppendLog(DeploymentLogLevel.Warn, "starting", readinessWarning, clock.UtcNow);
+        }
+
         var deployedServices = new List<string>();
         foreach (var svc in services)
         {
@@ -303,11 +322,10 @@ public sealed class NativeDeployRunner(
                     svc.HostPort is null ? null : "0.0.0.0")],
                 Volumes: volumes,
                 Command: null,
-                // Healthcheck del contenedor: null a propósito → se hereda el HEALTHCHECK de la
-                // imagen (si lo declara) y ContainerHealthRules LEE su veredicto del estado que
-                // reporta el runtime. Poder configurar uno por servicio exige un campo en
-                // TemplateServiceView (Shared.Contracts + Modules.Projects): gap encolado en OT-006.
-                Healthcheck: null,
+                // gh#51 — el configurado en la instancia, si le toca a este servicio. null → se hereda
+                // el HEALTHCHECK de la imagen. En ambos casos lo ejecuta el runtime y
+                // ContainerHealthRules LEE su veredicto del estado que reporta.
+                Healthcheck: readiness.For(svc.Name),
                 NetworkName: _appNetwork,
                 RestartPolicy: "unless-stopped");
             specsByService[svc.Name] = spec;
@@ -373,14 +391,18 @@ public sealed class NativeDeployRunner(
         var names = services.Select(s => $"{instance.Slug}-{s.Name}").ToList();
         deployment.RecordNewContainer(names[0], clock.UtcNow);
         deployment.Transition(DeploymentStatus.Healthcheck, clock.UtcNow);
+        var window = ReadinessRules.WindowFor(services.Select(s => readiness.For(s.Name)), RolloutMinimumWait);
+        deployment.AppendLog(DeploymentLogLevel.Info, "healthcheck",
+            $"Esperando a que {names.Count} contenedor(es) queden listos (máximo {window.Limit.TotalSeconds:0} s). "
+            + (services.Any(s => readiness.For(s.Name) is not null)
+                ? $"'{readiness.ServiceName}' ejecuta el healthcheck configurado en la instancia."
+                : "Ninguno tiene healthcheck configurado en la instancia: solo cuenta el que declare su imagen."),
+            clock.UtcNow);
         await deploymentsDb.SaveChangesAsync(ct).ConfigureAwait(false);
-        var verdict = new RolloutHealthVerdict(false, ["healthcheck aún no ejecutado"]);
-        for (var attempt = 1; attempt <= 15 && !verdict.AllHealthy; attempt++)
-        {
-            await Task.Delay(2000, ct).ConfigureAwait(false);
-            var containers = await satellite.SendListContainersAsync(instance.TargetVmId, ct).ConfigureAwait(false);
-            verdict = ContainerHealthRules.EvaluateAll(names, containers);
-        }
+        var verdict = await ReadinessGate.WaitAsync(
+            names, window, HealthPollInterval,
+            token => satellite.SendListContainersAsync(instance.TargetVmId, token),
+            Delay, ct).ConfigureAwait(false);
         var healthy = verdict.AllHealthy;
         if (!healthy)
         {
@@ -1363,7 +1385,10 @@ public sealed class NativeDeployRunner(
         // falso verde. Presupuesto corto a propósito: esto corre en un camino que ya falló.
         if (restoredNames.Count > 0)
         {
-            var verdict = await VerifyRestoredHealthAsync(vmId, restoredNames, ct).ConfigureAwait(false);
+            var window = ReadinessRules.WindowFor(
+                specsByService.Values.Where(s => restoredNames.Contains(s.ContainerName)).Select(s => s.Healthcheck),
+                RestoreMinimumWait);
+            var verdict = await VerifyRestoredHealthAsync(vmId, restoredNames, window, ct).ConfigureAwait(false);
             if (verdict.AllHealthy)
             {
                 notes.Add((DeploymentLogLevel.Warn,
@@ -1385,32 +1410,27 @@ public sealed class NativeDeployRunner(
 
     /// <summary>
     /// OT-006 (G2 <c>B6</c>) — comprueba la salud de los contenedores restaurados con la MISMA regla
-    /// que el healthcheck del rollout (<see cref="ContainerHealthRules"/>). Presupuesto reducido
-    /// (5 × 2s) porque esto ocurre dentro de un camino de fallo: aquí interesa detectar un rollback
-    /// que no sirvió, no esperar a un arranque lento.
+    /// que el healthcheck del rollout (<see cref="ReadinessGate"/>). El mínimo es corto porque esto
+    /// ocurre dentro de un camino de fallo; pero si el contenedor tiene healthcheck y aún está
+    /// arrancando se espera su veredicto, o un rollback bueno se declararía fallido.
     /// </summary>
     private async Task<RolloutHealthVerdict> VerifyRestoredHealthAsync(
-        string vmId, IReadOnlyList<string> containerNames, CancellationToken ct)
+        string vmId, IReadOnlyList<string> containerNames, ReadinessWindow window, CancellationToken ct)
     {
-        var verdict = ContainerHealthRules.EvaluateAll(containerNames, []);
-        for (var attempt = 1; attempt <= 5 && !verdict.AllHealthy; attempt++)
+        try
         {
-            try
-            {
-                await Task.Delay(2000, ct).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                // Camino de cancelación: no podemos esperar, pero sí mirar una vez más sin dormir.
-                verdict = ContainerHealthRules.EvaluateAll(
-                    containerNames,
-                    await ListContainersForCheckAsync(vmId, CancellationToken.None).ConfigureAwait(false));
-                return verdict;
-            }
-            verdict = ContainerHealthRules.EvaluateAll(
-                containerNames, await ListContainersForCheckAsync(vmId, ct).ConfigureAwait(false));
+            return await ReadinessGate.WaitAsync(
+                containerNames, window, HealthPollInterval,
+                token => ListContainersForCheckAsync(vmId, token),
+                Delay, ct).ConfigureAwait(false);
         }
-        return verdict;
+        catch (OperationCanceledException)
+        {
+            // Camino de cancelación: no podemos esperar, pero sí mirar una vez más sin dormir.
+            return ContainerHealthRules.EvaluateAll(
+                containerNames,
+                await ListContainersForCheckAsync(vmId, CancellationToken.None).ConfigureAwait(false));
+        }
     }
 
     /// <summary>

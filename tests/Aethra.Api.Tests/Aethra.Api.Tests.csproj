@@ -21,6 +21,7 @@ superficie del panel por host (las apps del proxy no notan nada), limitador del 
     <PackageReference Include="xunit.runner.visualstudio" />
     <PackageReference Include="FluentAssertions" />
     <PackageReference Include="NSubstitute" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.InMemory" VersionOverride="10.0.0" />
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
     <!-- Serilog.AspNetCore 10 (via Aethra.Api) pide sinks mas nuevos que los pines centrales:
          sin pinning transitivo NuGet los veria como downgrade (NU1605). Solo en este proyecto de test. -->

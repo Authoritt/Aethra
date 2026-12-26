@@ -54,6 +54,26 @@ public sealed class SetServiceHostnameHandlerTests(ProjectsDbFixture fixture)
         first.PreviousHostname.Should().BeNull();
     }
 
+    /// <summary>gh#51 — sin esto el healthcheck configurado se guarda y ningún deploy lo ejecuta.</summary>
+    [Fact]
+    public async Task El_lookup_entrega_el_healthcheck_configurado_al_runner()
+    {
+        await using var db = await fixture.CreateCleanDbContextAsync();
+        var instance = Seed(db);
+        var lookup = new EfInstanceLookup(db);
+        (await lookup.GetByIdAsync(instance.Id.ToString(), CancellationToken.None))!.Healthcheck.Should().BeNull();
+
+        var tracked = await db.Instances.SingleAsync(i => i.Id == instance.Id);
+        tracked.UpdateRuntime(tracked.TargetVmId, [], [],
+            new Healthcheck(["CMD", "curl", "-f", "http://localhost/health"], 10, 3, 5, 20), "inonetickets", "iot", Now);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var view = await lookup.GetByIdAsync(instance.Id.ToString(), CancellationToken.None);
+        view!.Healthcheck.Should().BeEquivalentTo(new Aethra.Shared.Contracts.Containers.HealthcheckSpec(
+            ["CMD", "curl", "-f", "http://localhost/health"], 10, 3, 5, 20));
+    }
+
     [Fact]
     public async Task El_lookup_entrega_los_overrides_al_runner_y_sin_overrides_entrega_null()
     {

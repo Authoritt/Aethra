@@ -43,4 +43,9 @@
     <PackageReference Include="Swashbuckle.AspNetCore" />
   </ItemGroup>
 
+  <!-- NativeDeployRunner.Delay: los tests del rollout sustituyen la espera real entre consultas. -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="Aethra.Api.Tests" />
+  </ItemGroup>
+
 </Project>
