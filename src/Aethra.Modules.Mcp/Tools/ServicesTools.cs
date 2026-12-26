@@ -194,7 +194,9 @@ public sealed class ServicesTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_rotate_credentials", Destructive = true, Idempotent = false, OpenWorld = false)]
-    [Description("Rota las credenciales de un ServiceBinding y reinyecta las env vars (la app necesitará redeploy/restart para tomarlas)."
+    [Description("Rota las credenciales de un ServiceBinding y reinyecta las env vars (la app necesitará redeploy/restart para tomarlas). "
+        + "Si algún paso falla devuelve rotated=false con status y last_error: la credencial nueva queda guardada y "
+        + "Aethra la sigue aplicando sola; repetir la llamada fuerza un intento ya, sin generar otra."
         + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
     public async Task<object> RotateCredentialsAsync(
         [Description("ID del ServiceBinding (formato 'bnd_...').")] string bindingId,
@@ -206,7 +208,15 @@ public sealed class ServicesTools(IMediator mediator, IMcpCallerContext caller)
         }
         var result = await mediator.Send(new RotateCredentialsCommand(bindingId), ct).ConfigureAwait(false);
         return result.IsSuccess
-            ? McpResponses.Ok(new { binding_id = bindingId, rotated = true })
+            ? McpResponses.Ok(new
+            {
+                binding_id = bindingId,
+                rotated = result.Value.RotationRequestedAt is null,
+                status = result.Value.Status,
+                last_error_code = result.Value.LastErrorCode,
+                last_error = result.Value.LastError,
+                next_attempt_at = result.Value.NextAttemptAt,
+            })
             : McpResponses.FromError(result.Error);
     }
 

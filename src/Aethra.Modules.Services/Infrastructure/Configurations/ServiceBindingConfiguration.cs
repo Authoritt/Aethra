@@ -73,6 +73,9 @@ internal sealed class ServiceBindingConfiguration : IEntityTypeConfiguration<Ser
 
         // Operación pendiente sobre el servicio externo y su reintento.
         builder.Property(b => b.RevokeRequestedAt).HasColumnName("revoke_requested_at");
+        builder.Property(b => b.RotationRequestedAt).HasColumnName("rotation_requested_at");
+        builder.Property(b => b.PendingCredentialsCipher)
+            .HasColumnName("pending_credentials_cipher").HasColumnType("bytea");
         builder.Property(b => b.OperationAttempts).HasColumnName("operation_attempts").IsRequired();
         builder.Property(b => b.NextAttemptAt).HasColumnName("next_attempt_at");
         builder.Property(b => b.LeaseUntil).HasColumnName("lease_until");

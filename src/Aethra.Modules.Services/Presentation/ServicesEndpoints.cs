@@ -158,7 +158,14 @@ public static class ServicesEndpoints
         bindings.MapPost("/{bindingId}/rotate", async (string bindingId, IMediator m, CancellationToken ct) =>
         {
             var r = await m.Send(new RotateCredentialsCommand(bindingId), ct);
-            return r.IsSuccess ? Results.NoContent() : MapError(r.Error);
+            if (r.IsFailure)
+            {
+                return MapError(r.Error);
+            }
+            // 202: la credencial nueva está guardada y se seguirá intentando aplicar.
+            return r.Value.RotationRequestedAt is null
+                ? Results.NoContent()
+                : Results.Accepted($"/api/services/{r.Value.ServiceId}/bindings", r.Value);
         })
         .RequireAuthorization(ScopeWrite)
         .WithName("RotateBindingCredentials");

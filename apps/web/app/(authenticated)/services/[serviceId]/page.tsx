@@ -205,6 +205,8 @@ export default async function ServiceDetailPage({
                       app_id: t("label_app_id"),
                       revoke_pending: t("binding_revoke_pending"),
                       revoke_failed: t("binding_revoke_failed"),
+                      rotation_pending: t("binding_rotation_pending"),
+                      rotation_failed: t("binding_rotation_failed"),
                       next_attempt: t("binding_next_attempt"),
                     }}
                   />
@@ -237,6 +239,8 @@ function BindingCard({
     app_id: string;
     revoke_pending: string;
     revoke_failed: string;
+    rotation_pending: string;
+    rotation_failed: string;
     next_attempt: string;
   };
 }) {
@@ -258,6 +262,12 @@ function BindingCard({
                 ) : null}
                 {binding.status === "revoke_pending" ? (
                   <Badge variant="warning">{labels.revoke_pending}</Badge>
+                ) : null}
+                {binding.status === "rotation_pending" ? (
+                  <Badge variant="warning">{labels.rotation_pending}</Badge>
+                ) : null}
+                {binding.status === "rotation_failed" ? (
+                  <Badge variant="destructive">{labels.rotation_failed}</Badge>
                 ) : null}
                 {binding.status === "revoke_failed" ? (
                   <Badge variant="destructive">{labels.revoke_failed}</Badge>
@@ -294,6 +304,7 @@ function BindingCard({
               bindingId={binding.id}
               appLabel={appLabel}
               revoking={binding.revokeRequestedAt !== null}
+              rotating={binding.rotationRequestedAt !== null}
             />
           </div>
         </CardContent>

@@ -50,7 +50,7 @@ internal sealed class BindingTestHost : IAsyncDisposable
         services.AddSingleton<IServiceProvisioner>(world.Provisioner);
         services.AddSingleton<IServiceProvisioner>(new PostgresProvisioner(world.PostgresHost,
             new FixedAdminCodec(Admin), NullLogger<PostgresProvisioner>.Instance));
-        services.AddScoped<BindingRevoker>();
+        services.AddScoped<BindingOperationRunner>();
         services.AddScoped<RevokeBindingHandler>();
         services.AddScoped<RotateCredentialsHandler>();
         services.AddScoped<CreateBindingHandler>();
@@ -93,6 +93,9 @@ internal sealed class BindingTestHost : IAsyncDisposable
         => SendAsync<CreateBindingHandler, Result<ServiceBindingDto>>(h => h.Handle(new CreateBindingCommand(
             service.Id.ToString(), instanceId, resource, BindingPermissions.ReadWrite, null, null), default));
 
+    public Task<Result<ServiceBindingDto>> RotateAsync(string bindingId)
+        => SendAsync<RotateCredentialsHandler, Result<ServiceBindingDto>>(h => h.Handle(new(bindingId), default));
+
     public Task<Result<ServiceBindingDto>> RevokeAsync(string bindingId)
         => SendAsync<RevokeBindingHandler, Result<ServiceBindingDto>>(h => h.Handle(new(bindingId), default));
 
@@ -111,7 +114,7 @@ internal sealed class BindingTestHost : IAsyncDisposable
         {
             var binding = (await db.ServiceBindings.ToListAsync()).Single(b => b.Id.ToString() == bindingId);
             binding.RequestRevoke(World.Clock.UtcNow);
-            binding.BeginAttempt(World.Clock.UtcNow, BindingRevoker.Lease);
+            binding.BeginAttempt(World.Clock.UtcNow, BindingOperationRunner.Lease);
             return await db.SaveChangesAsync();
         });
 
@@ -204,6 +207,8 @@ internal sealed class BindingTestWorld
         public ConcurrentDictionary<string, string> Users { get; } = new();
         public Func<Task<RevokeOutcome>>? OnRevoke { get; set; }
         public int RevokeCalls => _revokeCalls;
+        public Func<Task<RotateOutcome>>? OnRotate { get; set; }
+        public ConcurrentQueue<string> RotatedPasswords { get; } = new();
         public ServiceType SupportedType => ServiceType.Redis;
 
         public Task<ProvisionOutcome> ProvisionAsync(ManagedService service, ServiceBinding binding,
@@ -225,11 +230,16 @@ internal sealed class BindingTestWorld
             return outcome;
         }
 
-        public Task<RotateOutcome> RotateAsync(ManagedService service, ServiceBinding binding,
+        public async Task<RotateOutcome> RotateAsync(ManagedService service, ServiceBinding binding,
             BindingCredentials newCreds, CancellationToken cancellationToken)
         {
-            Users[newCreds.Username] = newCreds.Password;
-            return Task.FromResult(new RotateOutcome(true, null, null));
+            RotatedPasswords.Enqueue(newCreds.Password);
+            var outcome = OnRotate is null ? new RotateOutcome(true, null, null) : await OnRotate();
+            if (outcome.Success)
+            {
+                Users[newCreds.Username] = newCreds.Password;
+            }
+            return outcome;
         }
 
         public Task<TestOutcome> TestConnectionAsync(ManagedService service, CancellationToken cancellationToken)

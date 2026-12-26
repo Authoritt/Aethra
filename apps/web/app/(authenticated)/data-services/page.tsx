@@ -202,9 +202,12 @@ function StatusBadge({ status }: { status: string }) {
       ? "success"
       : normalized === "failed" ||
           normalized === "revoked" ||
-          normalized === "revoke_failed"
+          normalized === "revoke_failed" ||
+          normalized === "rotation_failed"
         ? "destructive"
-        : normalized === "provisioning" || normalized === "revoke_pending"
+        : normalized === "provisioning" ||
+            normalized === "revoke_pending" ||
+            normalized === "rotation_pending"
           ? "warning"
           : "outline";
   return <Badge variant={variant} className="font-mono text-[10px] uppercase">{status}</Badge>;

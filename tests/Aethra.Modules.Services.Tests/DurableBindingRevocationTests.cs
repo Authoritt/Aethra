@@ -69,7 +69,7 @@ public sealed class DurableBindingRevocationTests(ServicesPostgreSqlFixture post
         (await host.RevokeAsync(id)).Value.Status.Should().Be("revoke_pending");
         host.World.Provisioner.RevokeCalls.Should().Be(0, "otro proceso puede seguir vivo");
 
-        host.World.Clock.UtcNow += BindingRevoker.Lease;
+        host.World.Clock.UtcNow += BindingOperationRunner.Lease;
         await host.RunWorkerAsync();
 
         (await host.LoadAsync(id)).Status.Should().Be(ServiceBindingStatus.Revoked);
@@ -123,7 +123,7 @@ public sealed class DurableBindingRevocationTests(ServicesPostgreSqlFixture post
             var stale = (await db.ServiceBindings.ToListAsync()).Single();
             await host.RevokeAsync(id);
             stale.RequestRevoke(host.World.Clock.UtcNow);
-            var won = await sp.GetRequiredService<BindingRevoker>().AttemptAsync(stale, default);
+            var won = await sp.GetRequiredService<BindingOperationRunner>().AttemptAsync(stale, default);
             stale.RevokedAt.Should().NotBeNull("al perder se recarga lo que hizo el otro");
             return won;
         });
@@ -164,7 +164,7 @@ public sealed class DurableBindingRevocationTests(ServicesPostgreSqlFixture post
         (await host.CreateBindingAsync(service)).Error.Code.Should().Be("binding.revocation_pending");
         // Si se dejara, el reintento borraría el recurso recién creado para la otra instance.
         (await host.CreateBindingAsync(service, "ins_2")).Error.Code.Should().Be("binding.resource_in_use");
-        (await host.SendAsync<RotateCredentialsHandler, Result>(h => h.Handle(new(id), default)))
+        (await host.RotateAsync(id))
             .Error.Code.Should().Be("binding.revocation_pending");
         (await host.SendAsync<DeleteServiceHandler, Result>(h => h.Handle(new(service.Id.ToString()), default)))
             .IsSuccess.Should().BeTrue();

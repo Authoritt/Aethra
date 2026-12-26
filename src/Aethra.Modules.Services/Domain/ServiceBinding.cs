@@ -14,6 +14,10 @@ namespace Aethra.Modules.Services.Domain;
 /// <para>Revocar es una operación durable (GH-71): <see cref="RequestRevoke"/> guarda la intención y
 /// <see cref="Revoke"/> solo se llama cuando el servicio confirma que la credencial ya no existe. Entre
 /// medias el binding sigue ocupando su recurso y se reintenta con espera creciente.</para>
+///
+/// <para>Rotar también (GH-74): <see cref="RequestRotation"/> guarda la credencial nueva ANTES de tocar el
+/// servicio. Repetir el intento aplica siempre esa misma, así que servicio, env vars y binding acaban
+/// iguales aunque se falle a mitad.</para>
 /// </summary>
 public sealed class ServiceBinding : AggregateRoot<ServiceBindingId>
 {
@@ -34,6 +38,13 @@ public sealed class ServiceBinding : AggregateRoot<ServiceBindingId>
 
     /// <summary>Cuándo se pidió revocar. Con valor y sin <see cref="RevokedAt"/>, la credencial puede seguir viva.</summary>
     public DateTimeOffset? RevokeRequestedAt { get; private set; }
+    /// <summary>Cuándo se pidió la rotación en curso. <c>null</c> si no hay ninguna.</summary>
+    public DateTimeOffset? RotationRequestedAt { get; private set; }
+    /// <summary>
+    /// Credencial (cifrada) de la rotación en curso. Mientras exista, el servicio puede aceptar esta o
+    /// <see cref="CredentialsCipher"/>.
+    /// </summary>
+    public byte[]? PendingCredentialsCipher { get; private set; }
     /// <summary>Intentos de la operación en curso.</summary>
     public int OperationAttempts { get; private set; }
     /// <summary>Cuándo toca el siguiente intento. <c>null</c> si no hay operación pendiente.</summary>
@@ -52,6 +63,8 @@ public sealed class ServiceBinding : AggregateRoot<ServiceBindingId>
         { RevokedAt: not null } => ServiceBindingStatus.Revoked,
         { RevokeRequestedAt: not null, LastErrorCode: not null } => ServiceBindingStatus.RevokeFailed,
         { RevokeRequestedAt: not null } => ServiceBindingStatus.RevokePending,
+        { RotationRequestedAt: not null, LastErrorCode: not null } => ServiceBindingStatus.RotationFailed,
+        { RotationRequestedAt: not null } => ServiceBindingStatus.RotationPending,
         { ProvisionedAt: not null } => ServiceBindingStatus.Ready,
         _ => ServiceBindingStatus.Provisioning,
     };
@@ -106,18 +119,56 @@ public sealed class ServiceBinding : AggregateRoot<ServiceBindingId>
         Raise(new ServiceBindingProvisionedEvent(Id, InstanceId, ResourceName, InjectedEnvVarPrefix));
     }
 
-    /// <summary>Guarda la intención de revocar. Repetirla adelanta el siguiente intento.</summary>
+    /// <summary>
+    /// Guarda la intención de revocar. Repetirla adelanta el siguiente intento. Descarta la rotación en
+    /// curso; si justo hay un intento suyo en marcha, espera a que venza su plazo para no cruzarse con él.
+    /// </summary>
     public void RequestRevoke(DateTimeOffset now)
     {
         if (RevokedAt is not null) { return; }
         if (RevokeRequestedAt is null)
         {
             RevokeRequestedAt = now;
+            RotationRequestedAt = null;
+            PendingCredentialsCipher = null;
+            OperationAttempts = 0;
+            ClearError();
+        }
+        NextAttemptAt = IsAttemptRunning(now) ? LeaseUntil : now;
+        Revision++;
+    }
+
+    /// <summary>
+    /// Guarda la credencial nueva antes de aplicarla en el servicio. Si ya hay una rotación en curso se
+    /// conserva la suya (el servicio puede tenerla ya) y solo se adelanta el siguiente intento.
+    /// </summary>
+    public void RequestRotation(byte[] newCipher, DateTimeOffset now)
+    {
+        if (!IsActive || RevokeRequestedAt is not null)
+        {
+            throw new InvalidOperationException("No se pueden rotar credenciales de un binding revocado.");
+        }
+        if (RotationRequestedAt is null)
+        {
+            RotationRequestedAt = now;
+            PendingCredentialsCipher = newCipher;
             OperationAttempts = 0;
             ClearError();
         }
         NextAttemptAt = now;
         Revision++;
+    }
+
+    /// <summary>Cierra la rotación: el servicio y las env vars ya tienen la credencial nueva.</summary>
+    public void CompleteRotation(DateTimeOffset now)
+    {
+        CredentialsCipher = PendingCredentialsCipher
+            ?? throw new InvalidOperationException("No hay ninguna rotación en curso.");
+        PendingCredentialsCipher = null;
+        RotationRequestedAt = null;
+        LastRotatedAt = now;
+        EndOperation();
+        Raise(new ServiceBindingCredentialsRotatedEvent(Id, InstanceId));
     }
 
     public bool IsAttemptRunning(DateTimeOffset now) => LeaseUntil > now;
@@ -142,7 +193,7 @@ public sealed class ServiceBinding : AggregateRoot<ServiceBindingId>
         Revision++;
     }
 
-    /// <summary>1, 2, 4… minutos con tope de una hora. No hay último intento: abandonar dejaría viva la credencial.</summary>
+    /// <summary>1, 2, 4… minutos con tope de una hora. No hay último intento: abandonar dejaría viva una credencial.</summary>
     internal static TimeSpan RetryDelay(int attempts)
         => TimeSpan.FromMinutes(Math.Min(60, Math.Pow(2, Math.Clamp(attempts - 1, 0, 6))));
 
@@ -151,27 +202,21 @@ public sealed class ServiceBinding : AggregateRoot<ServiceBindingId>
     {
         if (RevokedAt is not null) { return; }
         RevokedAt = now;
-        LeaseUntil = null;
-        NextAttemptAt = null;
-        ClearError();
-        Revision++;
+        EndOperation();
         Raise(new ServiceBindingRevokedEvent(Id, InstanceId));
-    }
-
-    public void RotateCredentials(byte[] newCipher, DateTimeOffset now)
-    {
-        if (RevokedAt is not null || RevokeRequestedAt is not null)
-        {
-            throw new InvalidOperationException("No se pueden rotar credenciales de un binding revocado.");
-        }
-        CredentialsCipher = newCipher;
-        LastRotatedAt = now;
-        Raise(new ServiceBindingCredentialsRotatedEvent(Id, InstanceId));
     }
 
     public void SetMigrationsHook(MigrationsHook? hook)
     {
         MigrationsHook = hook;
+    }
+
+    private void EndOperation()
+    {
+        LeaseUntil = null;
+        NextAttemptAt = null;
+        ClearError();
+        Revision++;
     }
 
     private void ClearError()

@@ -20,10 +20,12 @@ export function BindingActions({
   bindingId,
   appLabel,
   revoking,
+  rotating,
 }: {
   bindingId: string;
   appLabel: string;
   revoking: boolean;
+  rotating: boolean;
 }) {
   const router = useRouter();
   const [loading, setLoading] = useState<"rotate" | "revoke" | null>(null);
@@ -33,8 +35,18 @@ export function BindingActions({
     setLoading(action);
     try {
       if (action === "rotate") {
-        await api(`/api/bindings/${bindingId}/rotate`, { method: "POST" });
-        toast.success("Credenciales rotadas. Redeploy la application para aplicar.");
+        // 204 = rotada; 202 = la credencial nueva está guardada y se sigue intentando aplicar.
+        const pending = await api<ServiceBindingDto | null>(
+          `/api/bindings/${bindingId}/rotate`,
+          { method: "POST" },
+        );
+        if (pending) {
+          toast.warning(
+            `Rotación pendiente: ${pending.lastError ?? "aún no se ha aplicado"}. Se reintentará automáticamente.`,
+          );
+        } else {
+          toast.success("Credenciales rotadas. Redeploy la application para aplicar.");
+        }
       } else {
         // 204 = revocado; 202 = guardado y reintentándose, la credencial puede seguir viva.
         const pending = await api<ServiceBindingDto | null>(
@@ -80,7 +92,7 @@ export function BindingActions({
           ) : (
             <RefreshCw className="mr-2 h-4 w-4" />
           )}
-          Rotar
+          {rotating ? "Reintentar rotación" : "Rotar"}
         </Button>
         <Button
           type="button"

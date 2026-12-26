@@ -372,6 +372,10 @@ namespace Aethra.Modules.Services.Infrastructure.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("operation_attempts");
 
+                    b.Property<byte[]>("PendingCredentialsCipher")
+                        .HasColumnType("bytea")
+                        .HasColumnName("pending_credentials_cipher");
+
                     b.Property<string>("Permissions")
                         .IsRequired()
                         .HasMaxLength(16)
@@ -400,6 +404,10 @@ namespace Aethra.Modules.Services.Infrastructure.Migrations
                     b.Property<DateTimeOffset?>("RevokedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("revoked_at");
+
+                    b.Property<DateTimeOffset?>("RotationRequestedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("rotation_requested_at");
 
                     b.Property<string>("ServiceId")
                         .IsRequired()
