@@ -33,6 +33,7 @@ namespace Aethra.Modules.Mcp.Tools;
 public sealed class ContextTools(IMediator mediator, IMcpCallerContext caller)
 {
     [McpServerTool(Name = "aethra_list_context", ReadOnly = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ContextRead, AlsoChecks = [McpScopes.UsersRead, McpScopes.NotificationsRead, McpScopes.ServicesRead])]
     [Description("Resumen agregado del estado de Aethra: counts de VMs, servicios, dominios, monitores, users, " +
         "notification channels, deliveries fallidos recientes, backups recientes y status de install de cada VM. " +
         "Primer call recomendado para cualquier agente IA.")]

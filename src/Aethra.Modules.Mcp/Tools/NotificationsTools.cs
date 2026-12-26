@@ -28,6 +28,7 @@ namespace Aethra.Modules.Mcp.Tools;
 public sealed class NotificationsTools(IMediator mediator, IMcpCallerContext caller)
 {
     [McpServerTool(Name = "aethra_create_notification_channel", Destructive = false, Idempotent = false, OpenWorld = false)]
+    [RequiresScope(McpScopes.NotificationsWrite)]
     [Description("Crea un canal de notificación. config es un dict JSON; el shape depende del type. " +
         "event_filters opcional (default: todos los eventos). Devuelve {id,name,type,...}.")]
     public async Task<object> CreateChannelAsync(
@@ -71,6 +72,7 @@ public sealed class NotificationsTools(IMediator mediator, IMcpCallerContext cal
     }
 
     [McpServerTool(Name = "aethra_test_notification_channel", Destructive = false, Idempotent = false, OpenWorld = true)]
+    [RequiresScope(McpScopes.NotificationsWrite)]
     [Description("Manda una notificación de prueba al canal. Crea un delivery (Pending → Sent/Failed) " +
         "que queda registrado en el historial. Útil tras crear el canal.")]
     public async Task<object> TestChannelAsync(
@@ -105,6 +107,7 @@ public sealed class NotificationsTools(IMediator mediator, IMcpCallerContext cal
     }
 
     [McpServerTool(Name = "aethra_list_notification_channels", ReadOnly = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.NotificationsRead)]
     [Description("Lista todos los canales con su config (secrets enmascarados). Read-only.")]
     public async Task<object> ListChannelsAsync(CancellationToken ct)
     {
@@ -117,6 +120,7 @@ public sealed class NotificationsTools(IMediator mediator, IMcpCallerContext cal
     }
 
     [McpServerTool(Name = "aethra_list_notification_deliveries", ReadOnly = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.NotificationsRead)]
     [Description("Lista deliveries históricos. Filtros opcionales por channel_id y status ('Pending','Sent','Failed').")]
     public async Task<object> ListDeliveriesAsync(
         [Description("Filtrar por channel id (formato 'nch_...'). Omitir para todos.")] string? channelId,
@@ -135,6 +139,7 @@ public sealed class NotificationsTools(IMediator mediator, IMcpCallerContext cal
     }
 
     [McpServerTool(Name = "aethra_delete_notification_channel", Destructive = true, Idempotent = false, OpenWorld = false)]
+    [RequiresScope(McpScopes.NotificationsWrite)]
     [Description("Elimina un canal de notificación: detiene los envíos futuros por ese canal. El historial de "
         + "deliveries ya registrado NO se borra (consultable con aethra_list_notification_deliveries). "
         + "Usá dry_run=true primero para confirmar.")]
@@ -160,6 +165,7 @@ public sealed class NotificationsTools(IMediator mediator, IMcpCallerContext cal
     }
 
     [McpServerTool(Name = "aethra_update_notification_channel", Destructive = false, Idempotent = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.NotificationsWrite)]
     [Description("Actualiza (patch) un canal de notificación: activar/pausar (is_active), reemplazar el config "
         + "(mismo shape que en create según el type) y/o los event_filters. Sólo cambia los campos provistos; los "
         + "omitidos quedan igual. Por seguridad el config NO se devuelve (se cifra) — sólo se confirma qué cambió."

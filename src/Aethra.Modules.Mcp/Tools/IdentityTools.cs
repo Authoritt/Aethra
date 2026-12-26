@@ -28,6 +28,7 @@ public sealed class IdentityTools(
     ICurrentPrincipalAccessor currentPrincipal)
 {
     [McpServerTool(Name = "aethra_create_user", Destructive = false, Idempotent = false, OpenWorld = false)]
+    [RequiresScope(McpScopes.UsersWrite)]
     [Description("Crea un user con un set inicial de roles. El password se hashea con Argon2 + DataProtection. " +
         "Devuelve {id,email,roles}. Ejemplo: email='ops@empresa.com', password='change-me-1234', role_slugs=['operator'].")]
     public async Task<object> CreateUserAsync(
@@ -72,6 +73,7 @@ public sealed class IdentityTools(
     }
 
     [McpServerTool(Name = "aethra_list_users", ReadOnly = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.UsersRead)]
     [Description("Lista todos los users con sus roles, estado activo y timestamps. Read-only.")]
     public async Task<object> ListUsersAsync(CancellationToken ct)
     {
@@ -84,6 +86,7 @@ public sealed class IdentityTools(
     }
 
     [McpServerTool(Name = "aethra_assign_role", Destructive = false, Idempotent = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.UsersWrite)]
     [Description("Agrega un rol al user (sin remover los demás). Internamente lee el set actual de roles, " +
         "agrega el slug nuevo y hace replace via UpdateUserCommand. Idempotente: si el user ya lo tiene, no falla.")]
     public async Task<object> AssignRoleAsync(
@@ -145,6 +148,7 @@ public sealed class IdentityTools(
     }
 
     [McpServerTool(Name = "aethra_revoke_user", Destructive = true, Idempotent = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.UsersWrite)]
     [Description("Soft-delete: marca el user como inactivo (IsActive=false). El login lo rechaza. " +
         "Las referencias históricas (notes, audit) se preservan. Falla si es el último admin activo.")]
     public async Task<object> RevokeUserAsync(
@@ -179,6 +183,7 @@ public sealed class IdentityTools(
     }
 
     [McpServerTool(Name = "aethra_revoke_user_sessions", Destructive = true, Idempotent = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.UsersWrite)]
     [Description("Invalida todas las sesiones activas (cookies) de un usuario rotando su security stamp.")]
     public async Task<object> RevokeUserSessionsAsync(
         [Description("ID del user (formato 'usr_...').")] string userId,
@@ -214,6 +219,7 @@ public sealed class IdentityTools(
     }
 
     [McpServerTool(Name = "aethra_list_roles", ReadOnly = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.UsersRead)]
     [Description("Lista todos los roles (sistema + custom) con sus scopes. Read-only.")]
     public async Task<object> ListRolesAsync(CancellationToken ct)
     {
@@ -226,6 +232,7 @@ public sealed class IdentityTools(
     }
 
     [McpServerTool(Name = "aethra_create_custom_role", Destructive = false, Idempotent = false, OpenWorld = false)]
+    [RequiresScope(McpScopes.UsersWrite)]
     [Description("Crea un rol custom con un set arbitrario de scopes. Los slugs system ('admin','operator','viewer') " +
         "están reservados. Ejemplo: slug='deploy-bot', scopes=['deployments:trigger','context:read'].")]
     public async Task<object> CreateCustomRoleAsync(

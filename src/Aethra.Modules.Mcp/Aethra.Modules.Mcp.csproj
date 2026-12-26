@@ -30,6 +30,10 @@
     <PackageReference Include="ModelContextProtocol.AspNetCore" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="Aethra.Api.Tests" />
+  </ItemGroup>
+
   <!-- ASP.NET para mapear el endpoint MCP + Authorize. -->
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />

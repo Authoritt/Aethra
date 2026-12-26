@@ -25,6 +25,8 @@ namespace Aethra.Modules.Mcp;
 /// - Las herramientas se descubren por reflexión en el ensamblado actual (atributo
 ///   <c>[McpServerToolType]</c>). Cada herramienta es una instance method que recibe sus
 ///   dependencias por DI (incluido <c>IMcpCallerContext</c> para chequear scopes).
+/// - Cada herramienta declara su scope con <c>[RequiresScope]</c>; <c>ScopeEnforcingTool</c> lo
+///   aplica antes del cuerpo y el proceso no arranca si alguna herramienta no lo declara.
 /// - El SDK construye una instancia nueva del tool-type por invocación. Como cada tool-type
 ///   es muy ligero (sólo guarda <c>IMediator</c> y <c>IMcpCallerContext</c>), esto es barato.
 /// - Errores estructurados: cada tool atrapa fallos esperados y devuelve
@@ -69,10 +71,13 @@ public static class McpModule
                     accessor.Capture(httpContext.User);
                     return Task.CompletedTask;
                 };
-            })
-            // WithToolsFromAssembly descubre todas las clases marcadas [McpServerToolType]
-            // de este ensamblado y registra cada método [McpServerTool] como tool MCP.
-            .WithToolsFromAssembly(Assembly.GetExecutingAssembly());
+            });
+
+        // En vez de WithToolsFromAssembly: descubre las mismas clases [McpServerToolType], pero
+        // envuelve cada tool para que su [RequiresScope] se compruebe ANTES del cuerpo, y no
+        // arranca si alguna no lo declara.
+        services.AddScopeEnforcedTools(Assembly.GetExecutingAssembly().GetTypes());
+        services.ValidateAllToolsEnforceScopes();
 
         return services;
     }

@@ -22,6 +22,7 @@ public sealed class OperationalWorkflowTools(
     IMcpCallerContext caller)
 {
     [McpServerTool(Name = "aethra_deploy_app_environment", Destructive = false, Idempotent = false, OpenWorld = false)]
+    [RequiresScope(McpScopes.DeploymentsTrigger)]
     [Description("Dispara un deploy nativo de un App Environment en background. Usa la unidad mental operacional, aunque internamente el id sea una Instance."
         + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
     public async Task<object> DeployAppEnvironmentAsync(
@@ -50,6 +51,7 @@ public sealed class OperationalWorkflowTools(
     }
 
     [McpServerTool(Name = "aethra_explain_failed_deploy", ReadOnly = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.DeploymentsRead)]
     [Description("Explica un deployment fallido o degradado con estado, etapa, errores, build asociado y ultimas lineas de logs.")]
     public async Task<object> ExplainFailedDeployAsync(
         [Description("ID del deployment (formato 'dep_...').")] string deploymentId,

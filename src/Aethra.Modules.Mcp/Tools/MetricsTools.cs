@@ -10,6 +10,7 @@ namespace Aethra.Modules.Mcp.Tools;
 public sealed class MetricsTools(IMediator mediator, IMcpCallerContext caller)
 {
     [McpServerTool(Name = "aethra_query_metrics", ReadOnly = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.MetricsRead)]
     [Description("Devuelve las últimas N muestras de métricas de VM (CPU, memoria, red). Range/resolution se reservan para F6.5 — por ahora limit y vm_id.")]
     public async Task<object> QueryAsync(
         [Description("ID de la VM. Obligatorio en F6.")] string vmId,
@@ -36,6 +37,7 @@ public sealed class MetricsTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_database_disk_usage", ReadOnly = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.MetricsRead)]
     [Description("Uso de disco de la base de datos central: tamaño total de la DB, suma de tablas y las top-N tablas por bytes (heap+índices+TOAST) con filas estimadas. Sirve para ubicar fugas de disco y verificar que la retención mantiene acotadas las tablas de alto volumen (vm_metrics, monitor_checks, etc.). Sólo lee el catálogo de Postgres — no expone datos de negocio.")]
     public async Task<object> DatabaseDiskUsageAsync(
         [Description("Cantidad de tablas más grandes a devolver (1-200, default 30).")] int topN,

@@ -8,26 +8,15 @@ namespace Aethra.ArchitectureTests;
 /// Toda tool MCP comprueba su scope antes de hacer nada.
 ///
 /// <para>
-/// Una tool sin guarda es invocable por CUALQUIER API key válida, sin importar los scopes
-/// con los que se emitió: la autenticación resuelve el principal y emite un claim por scope
-/// (<c>AethraApiKeyAuthHandler</c>), pero nada en el pipeline MCP comprueba ese claim — lo
-/// comprueba cada tool en su cuerpo, a mano, con
-/// <c>if (!caller.HasScope(...)) return McpResponses.InsufficientScope(...)</c>.
+/// La garantía la da el pipeline: cada tool declara <c>[RequiresScope]</c>,
+/// <c>ScopeEnforcingTool</c> lo comprueba antes del cuerpo y el proceso no arranca si falta
+/// (lo prueba <c>McpScopeEnforcementTests</c>, en Aethra.Api.Tests).
 /// </para>
 ///
 /// <para>
-/// Hoy la propiedad se cumple en las 117 tools. El problema no es el estado, es cómo se
-/// sostiene: por 117 repeticiones correctas que nadie verifica. Nada impide que la tool 118
-/// se publique sin guarda, y el fallo sería silencioso — la tool responde 200 y hace su
-/// trabajo. Este test convierte esas repeticiones en UNA invariante que corre en CI.
-/// </para>
-///
-/// <para>
-/// <b>Lo que este fence NO prueba</b> (escrito aquí en vez de quedar implícito, porque un
-/// check verde que promete de más es peor que ninguno): prueba que la guarda EXISTE en el
-/// cuerpo del método, no que se ejecute ANTES del efecto. Una tool que mutara y después
-/// comprobara el scope pasaría este test. Cubrir eso pide mover la guarda a un filtro del
-/// pipeline — que es la corrección estructural real, y es un refactor de las 117.
+/// Las guardas <c>if (!caller.HasScope(...))</c> de los cuerpos siguen puestas como segunda
+/// barrera. Estos fences vigilan que existan, que vayan antes del efecto y que digan lo mismo
+/// que el atributo: si divergieran, la declaración que lee el revisor sería falsa.
 /// </para>
 ///
 /// <para>
@@ -108,6 +97,38 @@ public sealed class McpToolScopeTests
     }
 
     /// <summary>
+    /// El atributo declara exactamente los scopes que consulta el cuerpo: los que exige y, en
+    /// <c>AlsoChecks</c>, los que solo abren una sección.
+    /// </summary>
+    [Fact]
+    public void El_atributo_declara_los_mismos_scopes_que_consulta_el_cuerpo()
+    {
+        var descuadres = new List<string>();
+        var revisadas = 0;
+
+        foreach (var archivo in ArchivosDeTools())
+        {
+            foreach (var trozo in File.ReadAllText(archivo).Split(ToolAttribute, StringSplitOptions.None).Skip(1))
+            {
+                revisadas++;
+                var atributos = Regex.Matches(trozo, @"^\s*\[RequiresScope\(.*$", RegexOptions.Multiline);
+                var declarados = atributos.SelectMany(a => ScopesEn(a.Value, @"McpScopes\.(\w+)")).ToHashSet();
+                var cuerpo = Regex.Replace(trozo, @"^\s*\[RequiresScope\(.*$", string.Empty, RegexOptions.Multiline);
+                var consultados = ScopesEn(cuerpo, @"McpScopes\.(\w+)").ToHashSet();
+
+                if (!declarados.SetEquals(consultados))
+                {
+                    descuadres.Add($"{Path.GetFileName(archivo)} :: {NombreDeTool(trozo)} declara "
+                        + $"[{string.Join(", ", declarados)}] y consulta [{string.Join(", ", consultados)}]");
+                }
+            }
+        }
+
+        revisadas.Should().BeGreaterThan(0, "sin tools revisadas el test pasaría vacío");
+        descuadres.Should().BeEmpty(string.Join(" | ", descuadres));
+    }
+
+    /// <summary>
     /// La guarda ocurre ANTES del efecto. Es la propiedad que el test anterior NO puede dar:
     /// una tool que mutara y despues comprobara su scope pasaria aquel, porque alli solo se
     /// exige que la guarda EXISTA en el cuerpo.
@@ -116,8 +137,7 @@ public sealed class McpToolScopeTests
     /// Aproximacion, y conviene decirlo: compara la POSICION TEXTUAL de la guarda con la del
     /// primer <c>await</c> o <c>mediator.Send/Publish</c>. No es analisis de flujo. Una tool que
     /// mutara por una via que no pase por esos marcadores -- una escritura sincrona directa, por
-    /// ejemplo -- se le escaparia. La garantia real exige mover la comprobacion al pipeline (#1);
-    /// esto es lo que se puede afirmar sin un servidor corriendo.
+    /// ejemplo -- se le escaparia. La garantia real la da <c>ScopeEnforcingTool</c> en el pipeline.
     /// </para>
     ///
     /// <para>Hoy pasa en las 74 tools mutantes reales. Verificado por mutacion: invertir el orden

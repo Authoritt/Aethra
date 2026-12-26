@@ -19,6 +19,7 @@ namespace Aethra.Modules.Mcp.Tools;
 public sealed class BackupsTools(IMediator mediator, IMcpCallerContext caller)
 {
     [McpServerTool(Name = "aethra_backup_service", Destructive = false, Idempotent = false, OpenWorld = true)]
+    [RequiresScope(McpScopes.ServicesWrite)]
     [Description("Dispara un backup on-demand del servicio. Crea un ServiceBackup con status Running → Success/Failed. " +
         "Devuelve el backup row con su id y destination_path.")]
     public async Task<object> BackupServiceAsync(
@@ -53,6 +54,7 @@ public sealed class BackupsTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_set_backup_policy", Destructive = false, Idempotent = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ServicesWrite)]
     [Description("Configura (o limpia) la política de backups AUTOMÁTICOS de un Managed Service: cron + retención + "
         + "destino. Destinos: 'volume://ruta' (disco local del central), 's3://bucket/prefix', o "
         + "'satellite://auto' / 'satellite://<vmId>' (guarda el backup en el disco de un SATÉLITE con espacio libre "
@@ -88,6 +90,7 @@ public sealed class BackupsTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_get_backup_policy", ReadOnly = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ServicesRead)]
     [Description("Lee la política de backups AUTOMÁTICOS vigente de un Managed Service (cron + retención + destino). "
         + "Contraparte read de aethra_set_backup_policy (que era write-only vía MCP). Devuelve null si no hay "
         + "política configurada (en ese caso sólo hay backups on-demand vía aethra_backup_service).")]
@@ -108,6 +111,7 @@ public sealed class BackupsTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_list_service_backups", ReadOnly = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ServicesRead)]
     [Description("Lista los backups del servicio (más recientes primero). Read-only.")]
     public async Task<object> ListBackupsAsync(
         [Description("ID del Managed Service (formato 'svc_...').")] string serviceId,
@@ -124,6 +128,7 @@ public sealed class BackupsTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_restore_service", Destructive = true, Idempotent = false, OpenWorld = true)]
+    [RequiresScope(McpScopes.ServicesWrite)]
     [Description("CRITICAL: restaura un backup sobre el servicio actual. Sobreescribe datos. " +
         "Siempre llamá primero con dry_run=true para revisar el plan, después sin dry_run para ejecutar.")]
     public async Task<object> RestoreServiceAsync(
@@ -165,6 +170,7 @@ public sealed class BackupsTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_delete_backup", Destructive = true, Idempotent = false, OpenWorld = false)]
+    [RequiresScope(McpScopes.ServicesWrite)]
     [Description("Borra un backup (el archivo físico + el row). Usá dry_run=true primero para confirmar.")]
     public async Task<object> DeleteBackupAsync(
         [Description("ID del Managed Service (formato 'svc_...'). Solo se usa para context — el handler valida que el backup pertenezca al servicio.")] string serviceId,

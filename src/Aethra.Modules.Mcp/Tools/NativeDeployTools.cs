@@ -45,6 +45,7 @@ public sealed class NativeDeployTools(IMediator mediator, IMcpCallerContext call
         bool ReadOnly);
 
     [McpServerTool(Name = "aethra_set_template_services", Destructive = true, Idempotent = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ProjectsWrite)]
     [Description("Define la topología de servicios multi-contenedor de un Template (reemplaza el set). Cada servicio puede construirse desde git o usar una imagen prebuilt de registry."
         + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
     public async Task<object> SetServicesAsync(
@@ -69,6 +70,7 @@ public sealed class NativeDeployTools(IMediator mediator, IMcpCallerContext call
     }
 
     [McpServerTool(Name = "aethra_deploy_instance_native", Destructive = false, Idempotent = false, OpenWorld = false)]
+    [RequiresScope(McpScopes.DeploymentsTrigger)]
     [Description("Dispara el deploy NATIVO multi-contenedor de una Instance en background (un contenedor por servicio del template, build-from-git/registry, healthcheck + rutas). Devuelve al instante; el deploy corre async."
         + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
     public async Task<object> DeployAsync(

@@ -23,6 +23,7 @@ namespace Aethra.Modules.Mcp.Tools;
 public sealed class ProjectsTools(IMediator mediator, IMcpCallerContext caller)
 {
     [McpServerTool(Name = "aethra_list_projects", ReadOnly = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ProjectsRead)]
     [Description("Lista todos los proyectos con sus contadores de templates y clients. Read-only.")]
     public async Task<object> ListAsync(CancellationToken ct)
     {
@@ -35,6 +36,7 @@ public sealed class ProjectsTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_get_project", ReadOnly = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ProjectsRead)]
     [Description("Detalle de un proyecto: slug, nombre, descripción, color, icon, contadores de templates/clients "
         + "y timestamps. Read-only.")]
     public async Task<object> GetAsync(
@@ -50,6 +52,7 @@ public sealed class ProjectsTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_create_project", Destructive = false, Idempotent = false, OpenWorld = false)]
+    [RequiresScope(McpScopes.ProjectsWrite)]
     [Description("Crea un proyecto: el contenedor de nivel superior que agrupa templates, clients e instances. "
         + "Devuelve el detalle del proyecto creado."
         + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
@@ -72,6 +75,7 @@ public sealed class ProjectsTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_delete_project", Destructive = true, Idempotent = false, OpenWorld = false)]
+    [RequiresScope(McpScopes.ProjectsWrite)]
     [Description("CRITICAL: borra un proyecto y TODO su árbol en CASCADA (instancias desplegadas, templates, clients "
         + "y sus env vars/secrets) — hard delete, no recuperable. Si el proyecto tiene instancias desplegadas, FALLA "
         + "salvo que pases force=true para confirmar la cascada. Usá dry_run=true primero para ver el plan.")]
@@ -104,6 +108,7 @@ public sealed class ProjectsTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_create_client", Destructive = false, Idempotent = false, OpenWorld = false)]
+    [RequiresScope(McpScopes.ProjectsWrite)]
     [Description("Crea un client (tenant) dentro de un proyecto. El slug es único por proyecto. "
         + "Devuelve el detalle del client."
         + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
@@ -127,6 +132,7 @@ public sealed class ProjectsTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_list_clients", ReadOnly = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ProjectsRead)]
     [Description("Lista los clients (tenants) de un proyecto: slug, nombre, email de contacto, billing tag, "
         + "conteos y timestamps. Read-only.")]
     public async Task<object> ListClientsAsync(
@@ -142,6 +148,7 @@ public sealed class ProjectsTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_get_client", ReadOnly = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ProjectsRead)]
     [Description("Detalle de un client (tenant): slug, nombre, descripción, email de contacto, billing tag y "
         + "timestamps. Read-only.")]
     public async Task<object> GetClientAsync(
@@ -157,6 +164,7 @@ public sealed class ProjectsTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_list_templates", ReadOnly = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ProjectsRead)]
     [Description("Lista los app-templates (definiciones de app desde repo Git) de un proyecto: slug, nombre, repo, "
         + "branch, buildType. Read-only. NO incluye el webhook secret. (Distinto de aethra_list_service_templates, "
         + "que son plantillas de Managed Services Postgres/Redis.)")]
@@ -173,6 +181,7 @@ public sealed class ProjectsTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_get_template", ReadOnly = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ProjectsRead)]
     [Description("Detalle de un app-template: repo, branch, base dir, dockerfile/compose path, buildType, mapeos "
         + "environment→branch, auto-preview y el NOMBRE de la credencial de acceso (no el token). Read-only. NO "
         + "incluye el webhook secret (sólo se muestra al crear; rotalo con aethra_rotate_webhook_secret).")]
@@ -189,6 +198,7 @@ public sealed class ProjectsTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_create_instance", Destructive = false, Idempotent = false, OpenWorld = false)]
+    [RequiresScope(McpScopes.ProjectsWrite)]
     [Description("Crea una Instance = Template × Client × Environment en una VM target. Usa los puertos/volúmenes/"
         + "healthcheck por defecto del template (ajustables luego vía reconfigure/REST). Devuelve el detalle. "
         + "OJO: crear la instance NO la despliega — usá aethra_deploy_instance_native o aethra_deploy_app_environment después."
@@ -223,6 +233,7 @@ public sealed class ProjectsTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_create_template", Destructive = false, Idempotent = false, OpenWorld = false)]
+    [RequiresScope(McpScopes.ProjectsWrite)]
     [Description("Crea un Template (definición de app desde un repo Git) dentro de un proyecto. El webhook secret se "
         + "genera en el server y por seguridad NO se devuelve por MCP — obtenelo en la UI o rotalo con "
         + "aethra_rotate_webhook_secret. BuildArgs se fijan con el parametro buildArgs (objeto nombre->valor); la credencial de token vía UI/REST si se necesita."
@@ -283,6 +294,7 @@ public sealed class ProjectsTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_list_instances", ReadOnly = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ProjectsRead)]
     [Description("Lista instances (Template × Client × Environment) con filtros opcionales. Read-only; "
         + "devuelve resúmenes sin env vars/secretos.")]
     public async Task<object> ListInstancesAsync(
@@ -307,6 +319,7 @@ public sealed class ProjectsTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_get_instance", ReadOnly = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.ProjectsRead)]
     [Description("Detalle de una instance: template/client/environment, slug, target VM, container, ports, volumes, "
         + "healthcheck, autodeploy y timestamps. Read-only; NO incluye env vars ni secretos (esos van por "
         + "aethra_list_env_vars / aethra_list_secrets).")]
@@ -323,6 +336,7 @@ public sealed class ProjectsTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_discover_repo", ReadOnly = true, OpenWorld = true)]
+    [RequiresScope(McpScopes.ProjectsRead)]
     [Description("(F9 stub) Analiza un repo Git para proponer Templates en F9.5.")]
     public object DiscoverRepo(
         [Description("URL del repositorio Git.")] string repoUrl,
@@ -338,6 +352,7 @@ public sealed class ProjectsTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_create_application_from_git", Destructive = false, Idempotent = false, OpenWorld = false)]
+    [RequiresScope(McpScopes.ProjectsWrite)]
     [Description("(F9 stub) Se reescribirá en F9.5 como create_template_from_git + create_instance.")]
     public object CreateApplicationFromGit(
         [Description("URL del repositorio Git.")] string repoUrl,

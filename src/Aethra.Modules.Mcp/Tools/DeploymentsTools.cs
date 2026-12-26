@@ -13,6 +13,7 @@ namespace Aethra.Modules.Mcp.Tools;
 public sealed class DeploymentsTools(IMcpCallerContext caller)
 {
     [McpServerTool(Name = "aethra_trigger_deploy", Destructive = false, Idempotent = false, OpenWorld = false)]
+    [RequiresScope(McpScopes.DeploymentsTrigger)]
     [Description("(F9 stub) Encolará un deploy para una Instance una vez que F9.5 reescriba esta tool.")]
     public object TriggerDeploy(
         [Description("ID de la Instance (formato 'ins_...').")] string instanceId,
@@ -28,6 +29,7 @@ public sealed class DeploymentsTools(IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_get_deploy_logs", ReadOnly = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.DeploymentsRead)]
     [Description("(F9 stub) Recuperará logs de un deploy una vez que F9.5 reescriba esta tool.")]
     public object GetDeployLogs(
         [Description("ID del deploy task.")] string jobId,
@@ -43,6 +45,7 @@ public sealed class DeploymentsTools(IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_list_deploys", ReadOnly = true, OpenWorld = false)]
+    [RequiresScope(McpScopes.DeploymentsRead)]
     [Description("(F9 stub) Listará los últimos deploys de una Instance una vez que F9.5 reescriba esta tool.")]
     public object ListDeploys(
         [Description("ID de la Instance (formato 'ins_...').")] string instanceId,
