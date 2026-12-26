@@ -221,8 +221,8 @@ If `Identity__AdminPasswordSeed` is not set, no initial admin user is created an
 startup log says so. To create the first admin user, set `Identity__AdminPasswordSeed`
 and restart; the seed is only used while the database has no users.
 
-Coming from Coolify? See [`docs/migration-from-coolify.md`](docs/migration-from-coolify.md) and the
-assisted scripts in `scripts/migrate-from-coolify.{sh,ps1}`.
+Coming from Coolify? See [`docs/migration-from-coolify.md`](docs/migration-from-coolify.md) (in Spanish).
+Its API commands run against the real API in the test suite.
 
 ---
 
@@ -250,7 +250,7 @@ src/
   Aethra.Modules.Settings/      IntegrationCredential, BaseDomain, EnvironmentDefinition
   Aethra.Modules.Mcp/           MCP server + agent tools
 tests/                          architecture fences, unit and integration tests
-scripts/                        smoke tests, Coolify migration
+scripts/                        smoke tests, satellite install
 deploy/                         docker-compose + Dockerfiles
 docs/
 ```

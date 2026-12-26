@@ -223,8 +223,8 @@ Si no defines `Identity__AdminPasswordSeed`, no se crea ningún usuario admin in
 log de arranque lo avisa. Para crear el primer admin, define `Identity__AdminPasswordSeed`
 y reinicia; la semilla solo se usa mientras la base de datos no tenga usuarios.
 
-¿Vienes de Coolify? Mira [`docs/migration-from-coolify.md`](docs/migration-from-coolify.md) y los scripts
-asistidos en `scripts/migrate-from-coolify.{sh,ps1}`.
+¿Vienes de Coolify? Mira [`docs/migration-from-coolify.md`](docs/migration-from-coolify.md).
+Sus comandos de la API se ejecutan contra la API real en las pruebas.
 
 ---
 

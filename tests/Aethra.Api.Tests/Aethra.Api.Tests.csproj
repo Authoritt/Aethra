@@ -22,6 +22,8 @@ superficie del panel por host (las apps del proxy no notan nada), limitador del 
     <PackageReference Include="FluentAssertions" />
     <PackageReference Include="NSubstitute" />
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+    <!-- CoolifyMigrationGuideTests: ejecuta la guía contra la API con una BD real. -->
+    <PackageReference Include="Testcontainers.PostgreSql" />
     <!-- Serilog.AspNetCore 10 (via Aethra.Api) pide sinks mas nuevos que los pines centrales:
          sin pinning transitivo NuGet los veria como downgrade (NU1605). Solo en este proyecto de test. -->
     <PackageReference Include="Serilog.Sinks.Console" VersionOverride="6.1.1" />
