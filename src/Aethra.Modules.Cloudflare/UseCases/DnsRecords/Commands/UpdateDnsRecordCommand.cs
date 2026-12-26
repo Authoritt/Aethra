@@ -1,8 +1,9 @@
-using System.Globalization;
 using Aethra.Modules.Cloudflare.Application.Dtos;
 using Aethra.Modules.Cloudflare.Application.Mapping;
+using Aethra.Modules.Cloudflare.Domain;
 using Aethra.Modules.Cloudflare.Infrastructure;
 using Aethra.Modules.Cloudflare.Infrastructure.Cloudflare;
+using Aethra.Modules.Cloudflare.Infrastructure.Sync;
 using Aethra.Shared.Infrastructure.Cqrs;
 using Aethra.Shared.Kernel.Errors;
 using Aethra.Shared.Kernel.Results;
@@ -24,7 +25,7 @@ public sealed record UpdateDnsRecordCommand(
 
 internal sealed class UpdateDnsRecordHandler(
     CloudflareDbContext db,
-    ICloudflareApiClient api,
+    DnsRecordSynchronizer synchronizer,
     ICloudflareTokenCodec codec,
     IClock clock) : ICommandHandler<UpdateDnsRecordCommand, DnsRecordDto>
 {
@@ -46,6 +47,12 @@ internal sealed class UpdateDnsRecordHandler(
                 "El record aun no esta sincronizado con Cloudflare; no se puede actualizar.");
         }
 
+        var now = clock.UtcNow;
+        if (record.PendingOperation == DnsSyncOperation.Delete || record.IsSyncInFlight(now))
+        {
+            return DnsRecordSynchronizer.InProgress(record);
+        }
+
         var zone = await db.Zones.FirstOrDefaultAsync(z => z.Id == record.ZoneId, cancellationToken).ConfigureAwait(false);
         if (zone is null)
         {
@@ -61,38 +68,25 @@ internal sealed class UpdateDnsRecordHandler(
             return Error.Failure("cloudflare.token_decrypt_failed", "No se pudo descifrar el token de la zona.");
         }
 
+        var undo = synchronizer.CaptureUndo(record);
         try
         {
-            record.UpdateContent(request.Content, request.Ttl, request.Proxied, request.Comment, clock.UtcNow);
+            record.UpdateContent(request.Content, request.Ttl, request.Proxied, request.Comment, now);
         }
         catch (Exception ex) when (ex is ArgumentException or ArgumentOutOfRangeException)
         {
             return Error.Validation("cloudflare.invalid_record", ex.Message);
         }
 
-        try
+        var reserved = await synchronizer
+            .ReserveAsync(record, DnsSyncOperation.Update, cancellationToken)
+            .ConfigureAwait(false);
+        if (reserved.IsFailure)
         {
-            await api.UpdateDnsRecordAsync(
-                zone.ZoneId,
-                record.ExternalRecordId!,
-                apiToken,
-                new UpdateDnsRecordRequest(
-                    record.Type.ToString(),
-                    record.Name,
-                    record.Content,
-                    record.Ttl,
-                    record.Proxied,
-                    record.Comment),
-                cancellationToken).ConfigureAwait(false);
-        }
-        catch (CloudflareApiException ex)
-        {
-            return Error.Failure(
-                "cloudflare.api_error",
-                string.Create(CultureInfo.InvariantCulture, $"Cloudflare rechazo actualizar el record (code {ex.Code}): {ex.Message}"));
+            return reserved.Error;
         }
 
-        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-        return CloudflareMappers.ToDto(record);
+        var synced = await synchronizer.ApplyAsync(zone, apiToken, record, false, undo).ConfigureAwait(false);
+        return synced.IsSuccess ? CloudflareMappers.ToDto(synced.Value) : synced.Error;
     }
 }

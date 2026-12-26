@@ -107,7 +107,7 @@ public sealed class DnsRecordTests
     public void MarkSynced_sets_external_id_clears_error_and_raises_created_event()
     {
         var record = NewRecord();
-        record.MarkSyncFailed("prev error");
+        record.MarkSyncFailed("prev error", Now);
 
         record.MarkSynced("cf-rec-123", Now);
 
@@ -122,7 +122,7 @@ public sealed class DnsRecordTests
     {
         var record = NewRecord();
 
-        record.MarkSyncFailed("boom");
+        record.MarkSyncFailed("boom", Now);
 
         record.LastError.Should().Be("boom");
     }

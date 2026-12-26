@@ -730,7 +730,13 @@
       "col_actions": "Acciones",
       "ttl_auto": "auto",
       "proxied_badge": "proxied",
-      "dns_only_badge": "dns only"
+      "dns_only_badge": "dns only",
+      "sync_pending_create": "Creando en Cloudflare",
+      "sync_pending_update": "Actualizando en Cloudflare",
+      "sync_pending_delete": "Borrando en Cloudflare",
+      "sync_failed_create": "Creación sin confirmar, se reintenta",
+      "sync_failed_update": "Cambio sin confirmar, se reintenta",
+      "sync_failed_delete": "Borrado sin confirmar, se reintenta"
     },
     "monitors_list": {
       "title": "Monitores",

@@ -29,7 +29,9 @@ public sealed record CloudflareZoneDetailDto(
     IReadOnlyList<DnsRecordDto> Records);
 
 /// <summary>
-/// Vista de un record DNS para listados y respuestas de comando.
+/// Vista de un record DNS para listados y respuestas de comando. <c>SyncStatus</c> es <c>synced</c>,
+/// <c>pending</c> (operación en curso) o <c>failed</c> (se reintenta sola); si no es <c>synced</c>, los datos
+/// son lo pedido y no lo confirmado por Cloudflare. <c>PendingOperation</c>: <c>create | update | delete</c>.
 /// </summary>
 public sealed record DnsRecordDto(
     string Id,
@@ -44,4 +46,6 @@ public sealed record DnsRecordDto(
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
     DateTimeOffset? SyncedAt,
-    string? LastError);
+    string? LastError,
+    string SyncStatus,
+    string? PendingOperation);

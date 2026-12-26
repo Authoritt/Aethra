@@ -40,6 +40,23 @@ public sealed class DnsRecord : AggregateRoot<DnsRecordId>
     public DateTimeOffset? SyncedAt { get; private set; }
     public string? LastError { get; private set; }
 
+    /// <summary>
+    /// Operación pedida a Cloudflare cuyo resultado aún no consta. Se guarda ANTES de llamar al API: si el
+    /// proceso cae o la base falla después, esta fila es el registro duradero que permite terminarla (#62).
+    /// Nulo = la copia local coincide con lo último confirmado.
+    /// </summary>
+    public DnsSyncOperation? PendingOperation { get; private set; }
+
+    /// <summary>
+    /// Con la operación en curso, plazo tras el que se da por interrumpida; si falló, hora del próximo intento.
+    /// </summary>
+    public DateTimeOffset? NextSyncAt { get; private set; }
+
+    public int SyncAttempts { get; private set; }
+
+    /// <summary>Token de concurrencia: solo un proceso puede quedarse con la operación pendiente.</summary>
+    public int SyncVersion { get; private set; }
+
     private DnsRecord(
         DnsRecordId id,
         CloudflareZoneId zoneId,
@@ -130,14 +147,47 @@ public sealed class DnsRecord : AggregateRoot<DnsRecordId>
         ExternalRecordId = externalRecordId.Trim();
         SyncedAt = now;
         UpdatedAt = now;
-        LastError = null;
+        ClearPending();
         Raise(new DnsRecordCreatedEvent(Id, ZoneId, ExternalRecordId, Type, Name));
     }
 
-    public void MarkSyncFailed(string error)
+    /// <summary>Deja constancia de la operación antes de pedirla a Cloudflare.</summary>
+    public void BeginSync(DnsSyncOperation operation, DateTimeOffset leaseUntil)
+    {
+        PendingOperation = operation;
+        NextSyncAt = leaseUntil;
+        LastError = null;
+        SyncAttempts++;
+        SyncVersion++;
+    }
+
+    /// <summary>Hay una llamada a Cloudflare en curso: nadie más debe tocar el record todavía.</summary>
+    public bool IsSyncInFlight(DateTimeOffset now)
+        => PendingOperation is not null && LastError is null && NextSyncAt > now;
+
+    /// <summary>Cloudflare confirmó la actualización pendiente.</summary>
+    public void CompleteUpdate(DateTimeOffset now)
+    {
+        SyncedAt = now;
+        ClearPending();
+    }
+
+    /// <summary>La operación sigue pendiente; se reintenta a partir de <paramref name="retryAt"/>.</summary>
+    public void MarkSyncFailed(string error, DateTimeOffset retryAt)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(error);
         LastError = error;
+        NextSyncAt = retryAt;
+        SyncVersion++;
+    }
+
+    private void ClearPending()
+    {
+        PendingOperation = null;
+        NextSyncAt = null;
+        SyncAttempts = 0;
+        LastError = null;
+        SyncVersion++;
     }
 
     public void MarkRemoved()

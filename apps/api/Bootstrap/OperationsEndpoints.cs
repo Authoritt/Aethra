@@ -703,6 +703,16 @@ public static class OperationsEndpoints
                         : new AppliedResource(null, result.Error.Code, result.Error.Message);
                 });
         }
+        else if (!dnsRecord.synced)
+        {
+            actions.Add(new PublicAccessReconcileActionDto(
+                "dns",
+                "blocked",
+                "El DNS tiene una operacion pendiente con Cloudflare; Aethra la termina sola.",
+                dnsRecord.id,
+                "cloudflare.record_sync_pending",
+                dnsRecord.lastError));
+        }
         else if (!string.Equals(dnsRecord.content, publicInfra.TunnelCname, StringComparison.OrdinalIgnoreCase) || !dnsRecord.proxied)
         {
             await ApplyAction(
@@ -1824,7 +1834,7 @@ public static class OperationsEndpoints
                 r.Name,
                 r.Content,
                 r.Proxied,
-                r.SyncedAt is not null,
+                r.SyncStatus == "synced",
                 r.LastError)));
         }
 
@@ -2018,6 +2028,10 @@ public static class OperationsEndpoints
         if (dnsRecord is not null && !dnsTargetConfigured)
         {
             issues.Add("dns_target_mismatch");
+        }
+        if (dnsRecord is { synced: false })
+        {
+            issues.Add("dns_sync_pending");
         }
         if (desiredHostname is not null && publicInfra.Tunnel is null)
         {
@@ -2465,6 +2479,10 @@ public static class OperationsEndpoints
         if (dnsRecord is not null && !dnsTargetConfigured)
         {
             issues.Add("endpoint.dns_target_mismatch");
+        }
+        if (dnsRecord is { synced: false })
+        {
+            issues.Add("endpoint.dns_sync_pending");
         }
         if (publicInfra.Tunnel is null)
         {

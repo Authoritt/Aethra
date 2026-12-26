@@ -40,5 +40,15 @@ internal static class CloudflareMappers
         CreatedAt: r.CreatedAt,
         UpdatedAt: r.UpdatedAt,
         SyncedAt: r.SyncedAt,
-        LastError: r.LastError);
+        LastError: r.LastError,
+        SyncStatus: r.PendingOperation is null && !string.IsNullOrEmpty(r.ExternalRecordId)
+            ? "synced"
+            : r.LastError is null ? "pending" : "failed",
+        PendingOperation: r.PendingOperation switch
+        {
+            DnsSyncOperation.Create => "create",
+            DnsSyncOperation.Update => "update",
+            DnsSyncOperation.Delete => "delete",
+            _ => null,
+        });
 }
