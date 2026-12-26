@@ -87,7 +87,8 @@ public sealed class VmsTools(IMediator mediator, IMcpCallerContext caller)
     [McpServerTool(Name = "aethra_set_vm_accepts_previews", Destructive = false, Idempotent = true, OpenWorld = false)]
     [Description("Marca si una VM acepta despliegues de PREVIEW (entornos efímeros por PR/branch). "
         + "true = la VM es candidata para correr previews; false = sólo workloads permanentes."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]"
+        + McpEvidence.DescribePersisted)]
     public async Task<object> SetAcceptsPreviewsAsync(
         [Description("ID de la VM (formato 'vm_...').")] string vmId,
         [Description("true = acepta previews; false = no.")] bool acceptsPreviews,
@@ -108,8 +109,7 @@ public sealed class VmsTools(IMediator mediator, IMcpCallerContext caller)
         return await McpWriteBack.ConfirmarAsync(
             c => mediator.Send(new Aethra.Modules.Vms.UseCases.Vms.Queries.GetVmByIdQuery(vmId), c),
             v => new { vm_id = v.Id, accepts_previews = v.AcceptsPreviews, state_confirmed = true },
-            motivo => new { vm_id = vmId, written = true, state_confirmed = false,
-                note = McpWriteBack.NotaSinConfirmar, readback_error = motivo },
+            ("vm_id", vmId),
             ct).ConfigureAwait(false);
     }
 }

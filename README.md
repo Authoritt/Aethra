@@ -272,6 +272,10 @@ MCP tools at `https://aethra/mcp`:
 Every response includes `next_actions: [{ tool, why, suggested_args }]` so the agent can propose the next
 step without guessing the data model.
 
+Tools that change something also say what their answer proves, in `evidence`: `persisted_state` (values read
+back after the write), `command_result` (values returned by the command itself) or `command_receipt` (the
+command was accepted; verify the final state with a read tool).
+
 ---
 
 ## Security

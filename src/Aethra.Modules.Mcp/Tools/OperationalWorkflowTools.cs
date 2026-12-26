@@ -23,7 +23,8 @@ public sealed class OperationalWorkflowTools(
 {
     [McpServerTool(Name = "aethra_deploy_app_environment", Destructive = false, Idempotent = false, OpenWorld = false)]
     [Description("Dispara un deploy nativo de un App Environment en background. Usa la unidad mental operacional, aunque internamente el id sea una Instance."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]"
+        + McpEvidence.DescribeReceipt)]
     public async Task<object> DeployAppEnvironmentAsync(
         [Description("ID del App Environment / Instance (formato 'ins_...').")] string appEnvironmentId,
         CancellationToken ct)
@@ -34,7 +35,7 @@ public sealed class OperationalWorkflowTools(
         }
 
         await mediator.Publish(new NativeRedeployRequestedIntegrationEvent(appEnvironmentId, "mcp"), ct).ConfigureAwait(false);
-        return McpResponses.OkWithNextActions(
+        return McpResponses.Receipt(
             new
             {
                 app_environment_id = appEnvironmentId,

@@ -1,4 +1,5 @@
 using Aethra.Modules.Mcp.Security;
+using Aethra.Shared.Kernel.Errors;
 using Aethra.Shared.Kernel.Results;
 
 namespace Aethra.Modules.Mcp.Tools;
@@ -40,11 +41,14 @@ internal static class McpWriteBack
     /// Respuesta cuando no se pudo releer. Recibe el motivo (tipo de excepción, o
     /// <c>"read_failed"</c>) para que quede en la respuesta y no solo en el log.
     /// </param>
+    /// <param name="ct">Cancelación del llamante: propaga, no cuenta como relectura fallida.</param>
+    /// <param name="nextActions">Sugerencias de siguientes pasos, iguales en ambos desenlaces.</param>
     public static async Task<object> ConfirmarAsync<T>(
         Func<CancellationToken, Task<Result<T>>> releer,
         Func<T, object> proyectar,
         Func<string, object> sinConfirmar,
-        CancellationToken ct)
+        CancellationToken ct,
+        IReadOnlyList<McpResponses.NextAction>? nextActions = null)
     {
         string motivo;
         try
@@ -52,7 +56,7 @@ internal static class McpWriteBack
             var leido = await releer(ct).ConfigureAwait(false);
             if (leido.IsSuccess)
             {
-                return McpResponses.Ok(proyectar(leido.Value));
+                return McpResponses.Persisted(proyectar(leido.Value), nextActions);
             }
             motivo = "read_failed";
         }
@@ -68,7 +72,51 @@ internal static class McpWriteBack
             motivo = ex.GetType().Name;
         }
 
-        return McpResponses.Ok(sinConfirmar(motivo));
+        return McpResponses.Receipt(sinConfirmar(motivo), nextActions);
+    }
+
+    /// <summary>
+    /// Forma habitual: el caso no confirmable solo identifica el objeto escrito y dice que no se pudo
+    /// confirmar, sin repetir ningún valor pedido.
+    /// </summary>
+    public static Task<object> ConfirmarAsync<T>(
+        Func<CancellationToken, Task<Result<T>>> releer,
+        Func<T, object> proyectar,
+        (string Campo, string Id) objeto,
+        CancellationToken ct,
+        IReadOnlyList<McpResponses.NextAction>? nextActions = null)
+        => ConfirmarAsync(
+            releer,
+            proyectar,
+            motivo => new Dictionary<string, object?>
+            {
+                [objeto.Campo] = objeto.Id,
+                ["written"] = true,
+                ["state_confirmed"] = false,
+                ["note"] = NotaSinConfirmar,
+                ["readback_error"] = motivo,
+            },
+            ct,
+            nextActions);
+
+    /// <summary>
+    /// Relee un objeto que solo se puede consultar por listado. Que falte en la lista es "no
+    /// confirmable", no un éxito vacío.
+    /// </summary>
+    public static async Task<Result<T>> BuscarAsync<T>(
+        Task<Result<IReadOnlyList<T>>> listado,
+        Func<T, bool> esElEscrito)
+        where T : class
+    {
+        var filas = await listado.ConfigureAwait(false);
+        if (filas.IsFailure)
+        {
+            return filas.Error;
+        }
+        var fila = filas.Value.FirstOrDefault(esElEscrito);
+        return fila is null
+            ? Error.NotFound("readback.not_found", "El objeto escrito no aparece en la relectura.")
+            : fila;
     }
 
     /// <summary>

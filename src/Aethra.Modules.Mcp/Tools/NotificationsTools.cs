@@ -29,7 +29,8 @@ public sealed class NotificationsTools(IMediator mediator, IMcpCallerContext cal
 {
     [McpServerTool(Name = "aethra_create_notification_channel", Destructive = false, Idempotent = false, OpenWorld = false)]
     [Description("Crea un canal de notificación. config es un dict JSON; el shape depende del type. " +
-        "event_filters opcional (default: todos los eventos). Devuelve {id,name,type,...}.")]
+        "event_filters opcional (default: todos los eventos). Devuelve {id,name,type,...}."
+        + McpEvidence.DescribeCommandResult)]
     public async Task<object> CreateChannelAsync(
         [Description("Nombre único legible (ej. 'Slack - Alertas Prod'). Max 100 chars.")] string name,
         [Description("Tipo: 'Slack', 'Discord', 'Telegram', 'Email' o 'Webhook'.")] string type,
@@ -59,7 +60,7 @@ public sealed class NotificationsTools(IMediator mediator, IMcpCallerContext cal
         {
             return McpResponses.FromError(result.Error);
         }
-        return McpResponses.OkWithNextActions(
+        return McpResponses.CommandResult(
             data: result.Value,
             nextActions:
             [
@@ -72,7 +73,8 @@ public sealed class NotificationsTools(IMediator mediator, IMcpCallerContext cal
 
     [McpServerTool(Name = "aethra_test_notification_channel", Destructive = false, Idempotent = false, OpenWorld = true)]
     [Description("Manda una notificación de prueba al canal. Crea un delivery (Pending → Sent/Failed) " +
-        "que queda registrado en el historial. Útil tras crear el canal.")]
+        "que queda registrado en el historial. Útil tras crear el canal."
+        + McpEvidence.DescribeCommandResult)]
     public async Task<object> TestChannelAsync(
         [Description("ID del canal (formato 'nch_...').")] string channelId,
         [Description("Si true, NO ejecuta — devuelve plan.")] bool dryRun,
@@ -93,7 +95,7 @@ public sealed class NotificationsTools(IMediator mediator, IMcpCallerContext cal
         {
             return McpResponses.FromError(result.Error);
         }
-        return McpResponses.OkWithNextActions(
+        return McpResponses.CommandResult(
             data: result.Value,
             nextActions:
             [
@@ -137,7 +139,8 @@ public sealed class NotificationsTools(IMediator mediator, IMcpCallerContext cal
     [McpServerTool(Name = "aethra_delete_notification_channel", Destructive = true, Idempotent = false, OpenWorld = false)]
     [Description("Elimina un canal de notificación: detiene los envíos futuros por ese canal. El historial de "
         + "deliveries ya registrado NO se borra (consultable con aethra_list_notification_deliveries). "
-        + "Usá dry_run=true primero para confirmar.")]
+        + "Usá dry_run=true primero para confirmar."
+        + McpEvidence.DescribeReceipt)]
     public async Task<object> DeleteChannelAsync(
         [Description("ID del canal (formato 'nch_...'; lo lista aethra_list_notification_channels).")] string channelId,
         [Description("Si true, NO borra — devuelve el plan.")] bool dryRun,
@@ -155,7 +158,7 @@ public sealed class NotificationsTools(IMediator mediator, IMcpCallerContext cal
         }
         var result = await mediator.Send(new DeleteChannelCommand(channelId), ct).ConfigureAwait(false);
         return result.IsSuccess
-            ? McpResponses.Ok(new { channel_id = channelId, deleted = true })
+            ? McpResponses.Receipt(new { channel_id = channelId, deleted = true })
             : McpResponses.FromError(result.Error);
     }
 
@@ -163,7 +166,8 @@ public sealed class NotificationsTools(IMediator mediator, IMcpCallerContext cal
     [Description("Actualiza (patch) un canal de notificación: activar/pausar (is_active), reemplazar el config "
         + "(mismo shape que en create según el type) y/o los event_filters. Sólo cambia los campos provistos; los "
         + "omitidos quedan igual. Por seguridad el config NO se devuelve (se cifra) — sólo se confirma qué cambió."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]"
+        + McpEvidence.DescribePersisted)]
     public async Task<object> UpdateChannelAsync(
         [Description("ID del canal (formato 'nch_...').")] string channelId,
         [Description("true = activa el canal, false = lo pausa. Omitir/null = no cambiar.")] bool? isActive,
@@ -178,16 +182,24 @@ public sealed class NotificationsTools(IMediator mediator, IMcpCallerContext cal
         var result = await mediator
             .Send(new PatchChannelCommand(channelId, isActive, config, eventFilters), ct)
             .ConfigureAwait(false);
-        return result.IsSuccess
-            ? McpResponses.Ok(new
+        if (!result.IsSuccess)
+        {
+            return McpResponses.FromError(result.Error);
+        }
+        return await McpWriteBack.ConfirmarAsync(
+            c => McpWriteBack.BuscarAsync(mediator.Send(new ListChannelsQuery(), c), x => x.Id == channelId),
+            x => new
             {
-                channel_id = channelId,
-                updated = true,
-                is_active = isActive,
-                event_filters = eventFilters,
-                config_updated = config.HasValue,
-            })
-            : McpResponses.FromError(result.Error);
+                channel_id = x.Id,
+                is_active = x.IsActive,
+                event_filters = x.EventFilters,
+                // El listado ya trae la config con los secretos ocultos.
+                config = x.Config,
+                updated_at = x.UpdatedAt,
+                state_confirmed = true,
+            },
+            ("channel_id", channelId),
+            ct).ConfigureAwait(false);
     }
 
     private static List<string> ListConfigKeys(JsonElement config)

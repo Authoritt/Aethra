@@ -65,7 +65,8 @@ public sealed class MonitoringTools(IMediator mediator, IMcpCallerContext caller
     [Description("Crea un monitor HTTP que chequea periódicamente un endpoint y marca Up/Down/Degraded. "
         + "Devuelve el detalle (redactado). Para headers de autenticación personalizados, configurá el monitor "
         + "luego vía la UI/REST (esta tool no los recibe)."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]"
+        + McpEvidence.DescribeCommandResult)]
     public async Task<object> CreateAsync(
         [Description("Slug único (lowercase, a-z 0-9 -).")] string slug,
         [Description("Nombre display human-readable.")] string name,
@@ -96,13 +97,14 @@ public sealed class MonitoringTools(IMediator mediator, IMcpCallerContext caller
             InstanceId: instanceId,
             ProjectId: projectId);
         var result = await mediator.Send(cmd, ct).ConfigureAwait(false);
-        return result.IsSuccess ? McpResponses.Ok(RedactedMonitor(result.Value)) : McpResponses.FromError(result.Error);
+        return result.IsSuccess ? McpResponses.CommandResult(RedactedMonitor(result.Value)) : McpResponses.FromError(result.Error);
     }
 
     [McpServerTool(Name = "aethra_enable_monitor", Destructive = false, Idempotent = true, OpenWorld = false)]
     [Description("Activa un monitor HTTP: vuelve a programarse y a chequear el endpoint en su intervalo. "
         + "Idempotente (activar uno ya activo es no-op). Confirma el estado; NO devuelve headers ni body del check."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]"
+        + McpEvidence.DescribeCommandResult)]
     public async Task<object> EnableAsync(
         [Description("ID del monitor (formato 'mon_...').")] string monitorId,
         CancellationToken ct)
@@ -112,13 +114,14 @@ public sealed class MonitoringTools(IMediator mediator, IMcpCallerContext caller
             return McpResponses.InsufficientScope(McpScopes.MonitoringWrite);
         }
         var result = await mediator.Send(new EnableMonitorCommand(monitorId), ct).ConfigureAwait(false);
-        return result.IsSuccess ? OkMonitorState(result.Value) : McpResponses.FromError(result.Error);
+        return result.IsSuccess ? McpResponses.CommandResult(MonitorState(result.Value)) : McpResponses.FromError(result.Error);
     }
 
     [McpServerTool(Name = "aethra_disable_monitor", Destructive = false, Idempotent = true, OpenWorld = false)]
     [Description("Desactiva un monitor HTTP: deja de chequear el endpoint y de emitir alertas (queda en disabled). "
         + "Idempotente. Útil para silenciar durante mantenimientos. Confirma el estado; NO devuelve headers ni body."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]"
+        + McpEvidence.DescribeCommandResult)]
     public async Task<object> DisableAsync(
         [Description("ID del monitor (formato 'mon_...').")] string monitorId,
         CancellationToken ct)
@@ -128,14 +131,15 @@ public sealed class MonitoringTools(IMediator mediator, IMcpCallerContext caller
             return McpResponses.InsufficientScope(McpScopes.MonitoringWrite);
         }
         var result = await mediator.Send(new DisableMonitorCommand(monitorId), ct).ConfigureAwait(false);
-        return result.IsSuccess ? OkMonitorState(result.Value) : McpResponses.FromError(result.Error);
+        return result.IsSuccess ? McpResponses.CommandResult(MonitorState(result.Value)) : McpResponses.FromError(result.Error);
     }
 
     [McpServerTool(Name = "aethra_trigger_monitor_check", Destructive = false, Idempotent = false, OpenWorld = true)]
     [Description("Fuerza un chequeo on-demand de un monitor HTTP AHORA (sin esperar al intervalo): hace la request al "
         + "endpoint, registra el resultado y puede actualizar el status del monitor. Devuelve el check: status, "
         + "http_status_code, latency_ms, error y un snippet de la respuesta. Útil para revalidar tras un fix."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]"
+        + McpEvidence.DescribeCommandResult)]
     public async Task<object> TriggerCheckAsync(
         [Description("ID del monitor a chequear (formato 'mon_...').")] string monitorId,
         CancellationToken ct)
@@ -145,14 +149,15 @@ public sealed class MonitoringTools(IMediator mediator, IMcpCallerContext caller
             return McpResponses.InsufficientScope(McpScopes.MonitoringWrite);
         }
         var result = await mediator.Send(new TriggerMonitorCheckCommand(monitorId), ct).ConfigureAwait(false);
-        return result.IsSuccess ? McpResponses.Ok(result.Value) : McpResponses.FromError(result.Error);
+        return result.IsSuccess ? McpResponses.CommandResult(result.Value) : McpResponses.FromError(result.Error);
     }
 
     [McpServerTool(Name = "aethra_delete_monitor", Destructive = true, Idempotent = false, OpenWorld = false)]
     [Description("Elimina permanentemente un monitor HTTP y su historial de checks. Útil para quitar monitores "
         + "obsoletos o falsos-positivos (ej. hostnames que ya no existen). Para silenciar temporalmente sin perder "
         + "el histórico, preferí aethra_disable_monitor."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]"
+        + McpEvidence.DescribeReceipt)]
     public async Task<object> DeleteAsync(
         [Description("ID del monitor a eliminar (formato 'mon_...').")] string monitorId,
         CancellationToken ct)
@@ -163,20 +168,20 @@ public sealed class MonitoringTools(IMediator mediator, IMcpCallerContext caller
         }
         var result = await mediator.Send(new DeleteMonitorCommand(monitorId), ct).ConfigureAwait(false);
         return result.IsSuccess
-            ? McpResponses.Ok(new { monitor_id = monitorId, deleted = true })
+            ? McpResponses.Receipt(new { monitor_id = monitorId, deleted = true })
             : McpResponses.FromError(result.Error);
     }
 
     // Proyección segura del detalle: confirma el toggle sin filtrar Headers/BodyTemplate (pueden traer tokens de auth).
-    private static object OkMonitorState(Aethra.Modules.Monitoring.UseCases.Dtos.MonitorDetailDto m)
-        => McpResponses.Ok(new
+    private static object MonitorState(Aethra.Modules.Monitoring.UseCases.Dtos.MonitorDetailDto m)
+        => new
         {
             monitor_id = m.Id,
             slug = m.Slug,
             name = m.Name,
             is_enabled = m.IsEnabled,
             status = m.Status,
-        });
+        };
 
     // Detalle del monitor SIN los campos sensibles del request (Headers/BodyTemplate pueden traer tokens):
     // sólo se exponen flags has_custom_headers / has_body_template.

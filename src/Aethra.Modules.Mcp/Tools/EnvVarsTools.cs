@@ -21,7 +21,8 @@ public sealed class EnvVarsTools(IEnvVarWriter envVarWriter, IMediator mediator,
 
     [McpServerTool(Name = "aethra_set_env_vars", Destructive = true, Idempotent = true, OpenWorld = false)]
     [Description("Upsert idempotente de env vars en un scope (project|template|client|instance). Cada var se etiqueta con el source 'mcp:apikey:{id}' para revoke selectivo."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]"
+        + McpEvidence.DescribePersisted)]
     public async Task<object> SetEnvVarsAsync(
         [Description("Tipo de scope: 'project', 'template', 'client' o 'instance'.")] string scopeType,
         [Description("ID del scope (prj_*, tpl_*, cli_*, ins_*).")] string scopeId,
@@ -53,13 +54,48 @@ public sealed class EnvVarsTools(IEnvVarWriter envVarWriter, IMediator mediator,
         {
             return McpResponses.Failure("env_vars.invalid", ex.Message, "validation");
         }
-        return McpResponses.Ok(new
+        return await McpWriteBack.ConfirmarAsync(
+            c => mediator.Send(new ListEnvVarsQuery(scope.ToString(), scopeId), c),
+            filas => EnvVarsGuardadas(scope, scopeId, upserts, filas),
+            ("scope_id", scopeId),
+            ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Compara lo pedido con lo guardado sin devolver ningún valor: una env var puede ser sensible.
+    /// <c>mismatched_keys</c> son las que faltan o quedaron con otro valor o flags (por ejemplo, si
+    /// otra escritura llegó después).
+    /// </summary>
+    private static object EnvVarsGuardadas(
+        EnvVarScope scope,
+        string scopeId,
+        IReadOnlyList<EnvVarUpsert> pedidas,
+        IReadOnlyList<EnvVarDto> filas)
+    {
+        var porClave = filas.ToDictionary(f => f.Key, StringComparer.Ordinal);
+        // El writer recorta la clave y, si se repite, gana la última.
+        var ultimas = pedidas
+            .GroupBy(p => p.Key.Trim(), StringComparer.Ordinal)
+            .Select(g => (Key: g.Key, Pedida: g.Last()))
+            .ToList();
+        var guardadas = ultimas.Where(u => porClave.ContainsKey(u.Key)).Select(u => porClave[u.Key]).ToList();
+        return new
         {
             scope = scope.ToString(),
             scope_id = scopeId,
-            count = upserts.Count,
-            source = caller.AuditSource,
-        });
+            count = guardadas.Count,
+            vars = guardadas
+                .Select(f => new { key = f.Key, is_build_time = f.IsBuildTime, is_runtime = f.IsRuntime, source = f.Source })
+                .ToList(),
+            mismatched_keys = ultimas
+                .Where(u => !porClave.TryGetValue(u.Key, out var f)
+                    || !string.Equals(f.Value, u.Pedida.Value ?? string.Empty, StringComparison.Ordinal)
+                    || f.IsBuildTime != u.Pedida.IsBuildTime
+                    || f.IsRuntime != u.Pedida.IsRuntime)
+                .Select(u => u.Key)
+                .ToList(),
+            state_confirmed = true,
+        };
     }
 
     [McpServerTool(Name = "aethra_list_env_vars", ReadOnly = true, OpenWorld = false)]
@@ -98,7 +134,8 @@ public sealed class EnvVarsTools(IEnvVarWriter envVarWriter, IMediator mediator,
 
     [McpServerTool(Name = "aethra_delete_env_var", Destructive = true, Idempotent = true, OpenWorld = false)]
     [Description("Elimina una env var (no secreta) por key de un scope (project|template|client|instance). "
-        + "Usá dry_run=true primero para confirmar.")]
+        + "Usá dry_run=true primero para confirmar."
+        + McpEvidence.DescribeReceipt)]
     public async Task<object> DeleteEnvVarAsync(
         [Description("Tipo de scope: 'project', 'template', 'client' o 'instance'.")] string scopeType,
         [Description("ID del scope (prj_*, tpl_*, cli_*, ins_*).")] string scopeId,
@@ -118,13 +155,14 @@ public sealed class EnvVarsTools(IEnvVarWriter envVarWriter, IMediator mediator,
         }
         var result = await mediator.Send(new DeleteEnvVarCommand(scopeType, scopeId, key), ct).ConfigureAwait(false);
         return result.IsSuccess
-            ? McpResponses.Ok(new { scope_type = scopeType, scope_id = scopeId, key, deleted = true })
+            ? McpResponses.Receipt(new { scope_type = scopeType, scope_id = scopeId, key, deleted = true })
             : McpResponses.FromError(result.Error);
     }
 
     [McpServerTool(Name = "aethra_delete_secret", Destructive = true, Idempotent = true, OpenWorld = false)]
     [Description("Elimina un secreto por key de un scope (borra el cipher persistido). El valor nunca se expuso. "
-        + "Usá dry_run=true primero para confirmar.")]
+        + "Usá dry_run=true primero para confirmar."
+        + McpEvidence.DescribeReceipt)]
     public async Task<object> DeleteSecretAsync(
         [Description("Tipo de scope: 'project', 'template', 'client' o 'instance'.")] string scopeType,
         [Description("ID del scope (prj_*, tpl_*, cli_*, ins_*).")] string scopeId,
@@ -144,7 +182,7 @@ public sealed class EnvVarsTools(IEnvVarWriter envVarWriter, IMediator mediator,
         }
         var result = await mediator.Send(new DeleteSecretCommand(scopeType, scopeId, key), ct).ConfigureAwait(false);
         return result.IsSuccess
-            ? McpResponses.Ok(new { scope_type = scopeType, scope_id = scopeId, key, deleted = true })
+            ? McpResponses.Receipt(new { scope_type = scopeType, scope_id = scopeId, key, deleted = true })
             : McpResponses.FromError(result.Error);
     }
 }

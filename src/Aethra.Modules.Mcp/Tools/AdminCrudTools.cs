@@ -2,15 +2,20 @@ using System.ComponentModel;
 using Aethra.Modules.Identity.Infrastructure.Authentication;
 using Aethra.Modules.Cloudflare.UseCases.Tunnels.Commands;
 using Aethra.Modules.Identity.UseCases.Commands;
+using Aethra.Modules.Identity.UseCases.Queries;
 using Aethra.Modules.Mcp.Security;
 using Aethra.Modules.Projects.UseCases.Clients.Commands;
+using Aethra.Modules.Projects.UseCases.Clients.Queries;
 using Aethra.Modules.Projects.UseCases.Instances.Commands;
 using Aethra.Modules.Projects.UseCases.Instances.Queries;
 using Aethra.Modules.Projects.UseCases.Projects.Commands;
+using Aethra.Modules.Projects.UseCases.Projects.Queries;
 using Aethra.Modules.Projects.UseCases.Templates.Commands;
 using Aethra.Modules.Projects.UseCases.Templates.Dtos;
+using Aethra.Modules.Projects.UseCases.Templates.Queries;
 using Aethra.Modules.Services.UseCases.Commands;
 using Aethra.Modules.Vms.UseCases.Vms.Commands;
+using Aethra.Modules.Vms.UseCases.Vms.Queries;
 using MediatR;
 using ModelContextProtocol.Server;
 
@@ -27,46 +32,12 @@ public sealed class AdminCrudTools(
     IMcpCallerContext caller,
     ICurrentPrincipalAccessor currentPrincipal)
 {
-    /// <summary>
-    /// Relee la Instance despues de escribirla y proyecta lo que quedo GUARDADO.
-    ///
-    /// <para>
-    /// Estos setters devolvian el argumento del llamante como si fuera el estado resultante: si la
-    /// escritura se hubiera recortado, ignorado o perdido contra una escritura concurrente, la
-    /// respuesta habria sido identica byte a byte. Un agente no confirmaba nada salvo que recuerda
-    /// lo que acaba de pedir. Ver issue #27.
-    /// </para>
-    ///
-    /// <para>
-    /// Tres desenlaces, no dos: escrito-y-confirmado, escrito-pero-no-confirmable (la relectura
-    /// fallo), y error de escritura. El de en medio es el que un booleano aplastaria, y es justo el
-    /// que el llamante necesita distinguir.
-    /// </para>
-    /// </summary>
-    private async Task<object> InstanciaTrasEscribir(
-        string instanceId,
-        Func<Aethra.Modules.Projects.UseCases.Instances.Dtos.InstanceDetail, object> proyectar,
-        CancellationToken ct)
-    {
-        return await McpWriteBack.ConfirmarAsync(
-            c => mediator.Send(new GetInstanceByIdQuery(instanceId), c),
-            proyectar,
-            motivo => new
-            {
-                instance_id = instanceId,
-                written = true,
-                state_confirmed = false,
-                note = McpWriteBack.NotaSinConfirmar,
-                readback_error = motivo,
-            },
-            ct).ConfigureAwait(false);
-    }
-
     // ---------------------------------------------------------------- Templates
     [McpServerTool(Name = "aethra_update_template", Destructive = false, Idempotent = true, OpenWorld = false)]
     [Description("Edita un Template (reemplaza name/description/source/build con los valores provistos — el slug NO cambia). " +
         "buildType debe ser Dockerfile|DockerCompose|Nixpacks. Pasa los valores actuales para los campos que no quieras cambiar."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]"
+        + McpEvidence.DescribePersisted)]
     public async Task<object> UpdateTemplateAsync(
         [Description("ID del Template (formato 'tpl_...').")] string templateId,
         [Description("Nombre display.")] string name,
@@ -88,12 +59,35 @@ public sealed class AdminCrudTools(
             templateId, name, description, gitRepoUrl, branch, baseDirectory,
             WatchPaths: null, AccessTokenCredentialName: null, buildType, dockerfilePath, composeFilePath, buildArgs);
         var r = await mediator.Send(cmd, ct).ConfigureAwait(false);
-        return r.IsSuccess ? McpResponses.Ok(new { template_id = templateId, updated = true }) : McpResponses.FromError(r.Error);
+        if (r.IsFailure)
+        {
+            return McpResponses.FromError(r.Error);
+        }
+        return await McpWriteBack.ConfirmarAsync(
+            c => mediator.Send(new GetTemplateByIdQuery(templateId), c),
+            t => new
+            {
+                template_id = t.id,
+                name = t.name,
+                description = t.description,
+                git_repo_url = t.gitRepoUrl,
+                branch = t.branch,
+                base_directory = t.baseDirectory,
+                build_type = t.buildType,
+                dockerfile_path = t.dockerfilePath,
+                compose_file_path = t.composeFilePath,
+                // Solo las claves: el valor de un build arg puede ser un secreto.
+                build_arg_keys = t.buildArgs.Select(b => b.key).ToList(),
+                state_confirmed = true,
+            },
+            ("template_id", templateId),
+            ct).ConfigureAwait(false);
     }
 
     [McpServerTool(Name = "aethra_delete_template", Destructive = true, Idempotent = true, OpenWorld = false)]
     [Description("Borra un Template. Si tiene instancias requiere force=true (cascada: instancias + env vars + secrets). " +
-        "No detiene contenedores ni limpia rutas — eso lo hacen los integration events.")]
+        "No detiene contenedores ni limpia rutas — eso lo hacen los integration events."
+        + McpEvidence.DescribeReceipt)]
     public async Task<object> DeleteTemplateAsync(
         [Description("ID del Template.")] string templateId,
         [Description("true = cascada de instancias.")] bool force,
@@ -109,12 +103,13 @@ public sealed class AdminCrudTools(
             return McpResponses.DryRun($"DELETE /api/templates/{templateId}?force={force}", new { templateId, force });
         }
         var r = await mediator.Send(new DeleteTemplateCommand(templateId, force), ct).ConfigureAwait(false);
-        return r.IsSuccess ? McpResponses.Ok(new { template_id = templateId, deleted = true }) : McpResponses.FromError(r.Error);
+        return r.IsSuccess ? McpResponses.Receipt(new { template_id = templateId, deleted = true }) : McpResponses.FromError(r.Error);
     }
 
     [McpServerTool(Name = "aethra_rotate_webhook_secret", Destructive = true, Idempotent = false, OpenWorld = false)]
     [Description("Rota el webhook secret de un Template. Devuelve el nuevo secreto en claro UNA vez — guárdalo, no se vuelve a mostrar."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]"
+        + McpEvidence.DescribeCommandResult)]
     public async Task<object> RotateWebhookSecretAsync(
         [Description("ID del Template.")] string templateId,
         CancellationToken ct)
@@ -124,14 +119,15 @@ public sealed class AdminCrudTools(
             return McpResponses.InsufficientScope(McpScopes.ProjectsWrite);
         }
         var r = await mediator.Send(new RotateWebhookSecretCommand(templateId), ct).ConfigureAwait(false);
-        return r.IsSuccess ? McpResponses.Ok(r.Value) : McpResponses.FromError(r.Error);
+        return r.IsSuccess ? McpResponses.CommandResult(r.Value) : McpResponses.FromError(r.Error);
     }
 
     // ---------------------------------------------------------------- Instances
     [McpServerTool(Name = "aethra_set_instance_tracked_ref", Destructive = false, Idempotent = true, OpenWorld = false)]
     [Description("Fija (o limpia) la rama que despliega una Instance. trackedRef null/vacío = heredar del template " +
         "(mapping del environment o branch por defecto). Ej. 'refs/heads/feature-x' o 'develop'."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]"
+        + McpEvidence.DescribePersisted)]
     public async Task<object> SetInstanceTrackedRefAsync(
         [Description("ID de la Instance (formato 'ins_...').")] string instanceId,
         [Description("Rama explícita, o null/vacío para heredar del template.")] string? trackedRef,
@@ -147,16 +143,19 @@ public sealed class AdminCrudTools(
         {
             return McpResponses.FromError(r.Error);
         }
-        return await InstanciaTrasEscribir(instanceId,
+        return await McpWriteBack.ConfirmarAsync(
+            c => mediator.Send(new GetInstanceByIdQuery(instanceId), c),
             // effective_tracked_ref es lo que de verdad se desplegara (se resuelve contra el
             // Template): un dato que el eco del argumento no podia dar nunca.
             i => new { instance_id = i.id, tracked_ref = i.trackedRef, effective_tracked_ref = i.effectiveTrackedRef, state_confirmed = true },
+            ("instance_id", instanceId),
             ct).ConfigureAwait(false);
     }
 
     [McpServerTool(Name = "aethra_set_instance_autodeploy", Destructive = false, Idempotent = true, OpenWorld = false)]
     [Description("Habilita o deshabilita el auto-deploy de una Instance cuando hay un nuevo build verde del template."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]"
+        + McpEvidence.DescribePersisted)]
     public async Task<object> SetInstanceAutoDeployAsync(
         [Description("ID de la Instance.")] string instanceId,
         [Description("true = habilitar; false = deshabilitar.")] bool enabled,
@@ -171,14 +170,17 @@ public sealed class AdminCrudTools(
         {
             return McpResponses.FromError(r.Error);
         }
-        return await InstanciaTrasEscribir(instanceId,
+        return await McpWriteBack.ConfirmarAsync(
+            c => mediator.Send(new GetInstanceByIdQuery(instanceId), c),
             i => new { instance_id = i.id, auto_deploy_on_new_build = i.autoDeployOnNewBuild, state_confirmed = true },
+            ("instance_id", instanceId),
             ct).ConfigureAwait(false);
     }
 
     [McpServerTool(Name = "aethra_set_custom_domain", Destructive = false, Idempotent = true, OpenWorld = false)]
     [Description("Fija (o limpia) el dominio custom de una Instance. customDomain null/vacío vuelve al auto-hostname."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]"
+        + McpEvidence.DescribePersisted)]
     public async Task<object> SetCustomDomainAsync(
         [Description("ID de la Instance.")] string instanceId,
         [Description("Dominio custom (ej. 'app.cliente.com'), o null/vacío para limpiar.")] string? customDomain,
@@ -194,8 +196,10 @@ public sealed class AdminCrudTools(
         {
             return McpResponses.FromError(r.Error);
         }
-        return await InstanciaTrasEscribir(instanceId,
+        return await McpWriteBack.ConfirmarAsync(
+            c => mediator.Send(new GetInstanceByIdQuery(instanceId), c),
             i => new { instance_id = i.id, custom_domain = i.customDomain, auto_hostname = i.autoHostname, state_confirmed = true },
+            ("instance_id", instanceId),
             ct).ConfigureAwait(false);
     }
 
@@ -203,7 +207,8 @@ public sealed class AdminCrudTools(
     [Description("Fija (o quita) el hostname público de UN servicio del template en una Instance (OT-009). Gana sobre el"
         + " hostname del template ('api.{domain}'): p.ej. staging con api → 'pruebas-api.inonetickets.lat'. hostname null/vacío"
         + " quita el override (vuelve al del template). DESTRUCTIVO: reconcilia en background y borra las rutas (e ingress Direct) del host anterior. Rechaza un host que ya use otra instancia o ruta; {domain} de"
-        + " BuildArgs/Env NO cambia. [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + " BuildArgs/Env NO cambia. [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]"
+        + McpEvidence.DescribePersisted)]
     public async Task<object> SetServiceHostnameAsync(
         [Description("ID de la Instance (formato 'ins_...').")] string instanceId,
         [Description("Nombre del servicio tal como lo declara el template (ej. 'api', 'org', 'admin').")] string serviceName,
@@ -221,14 +226,17 @@ public sealed class AdminCrudTools(
         {
             return McpResponses.FromError(r.Error);
         }
-        return await InstanciaTrasEscribir(instanceId,
+        return await McpWriteBack.ConfirmarAsync(
+            c => mediator.Send(new GetInstanceByIdQuery(instanceId), c),
             i => new { instance_id = i.id, service_hostnames = i.serviceHostnames ?? [], state_confirmed = true },
+            ("instance_id", instanceId),
             ct).ConfigureAwait(false);
     }
 
     [McpServerTool(Name = "aethra_delete_instance", Destructive = true, Idempotent = true, OpenWorld = false)]
     [Description("Borra una Instance (también las no-ephemeral con force=true). Emite los integration events para que " +
-        "Proxy/Containers/Cloudflare limpien en cascada. No detiene contenedores directamente.")]
+        "Proxy/Containers/Cloudflare limpien en cascada. No detiene contenedores directamente."
+        + McpEvidence.DescribeReceipt)]
     public async Task<object> DeleteInstanceAsync(
         [Description("ID de la Instance.")] string instanceId,
         [Description("true = permite borrar instancias no-ephemeral.")] bool force,
@@ -244,13 +252,14 @@ public sealed class AdminCrudTools(
             return McpResponses.DryRun($"DELETE /api/instances/{instanceId}?force={force}", new { instanceId, force });
         }
         var r = await mediator.Send(new DeleteInstanceCommand(instanceId, force), ct).ConfigureAwait(false);
-        return r.IsSuccess ? McpResponses.Ok(new { instance_id = instanceId, deleted = true }) : McpResponses.FromError(r.Error);
+        return r.IsSuccess ? McpResponses.Receipt(new { instance_id = instanceId, deleted = true }) : McpResponses.FromError(r.Error);
     }
 
     // ---------------------------------------------------------------- Clients
     [McpServerTool(Name = "aethra_update_client", Destructive = false, Idempotent = true, OpenWorld = false)]
     [Description("Actualiza info administrativa de un Client (display name/descripción/email/billing tag). El slug NO cambia."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]"
+        + McpEvidence.DescribePersisted)]
     public async Task<object> UpdateClientAsync(
         [Description("ID del Client (formato 'cli_...').")] string clientId,
         [Description("Nombre display.")] string displayName,
@@ -264,11 +273,28 @@ public sealed class AdminCrudTools(
             return McpResponses.InsufficientScope(McpScopes.ProjectsWrite);
         }
         var r = await mediator.Send(new UpdateClientCommand(clientId, displayName, description, contactEmail, billingTag), ct).ConfigureAwait(false);
-        return r.IsSuccess ? McpResponses.Ok(new { client_id = clientId, updated = true }) : McpResponses.FromError(r.Error);
+        if (r.IsFailure)
+        {
+            return McpResponses.FromError(r.Error);
+        }
+        return await McpWriteBack.ConfirmarAsync(
+            c => mediator.Send(new GetClientByIdQuery(clientId), c),
+            x => new
+            {
+                client_id = x.id,
+                display_name = x.displayName,
+                description = x.description,
+                contact_email = x.contactEmail,
+                billing_tag = x.billingTag,
+                state_confirmed = true,
+            },
+            ("client_id", clientId),
+            ct).ConfigureAwait(false);
     }
 
     [McpServerTool(Name = "aethra_delete_client", Destructive = true, Idempotent = true, OpenWorld = false)]
-    [Description("Borra un Client. Si tiene instancias requiere force=true (cascada: instancias + env vars + secrets).")]
+    [Description("Borra un Client. Si tiene instancias requiere force=true (cascada: instancias + env vars + secrets)."
+        + McpEvidence.DescribeReceipt)]
     public async Task<object> DeleteClientAsync(
         [Description("ID del Client.")] string clientId,
         [Description("true = cascada de instancias asociadas.")] bool force,
@@ -284,13 +310,14 @@ public sealed class AdminCrudTools(
             return McpResponses.DryRun($"DELETE /api/clients/{clientId}?force={force}", new { clientId, force });
         }
         var r = await mediator.Send(new DeleteClientCommand(clientId, force), ct).ConfigureAwait(false);
-        return r.IsSuccess ? McpResponses.Ok(new { client_id = clientId, deleted = true }) : McpResponses.FromError(r.Error);
+        return r.IsSuccess ? McpResponses.Receipt(new { client_id = clientId, deleted = true }) : McpResponses.FromError(r.Error);
     }
 
     // ---------------------------------------------------------------- Projects
     [McpServerTool(Name = "aethra_update_project", Destructive = false, Idempotent = true, OpenWorld = false)]
     [Description("Actualiza nombre y apariencia (descripción/color/icono) de un Project. El slug NO cambia."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]"
+        + McpEvidence.DescribePersisted)]
     public async Task<object> UpdateProjectAsync(
         [Description("ID del Project (formato 'prj_...').")] string projectId,
         [Description("Nombre display.")] string name,
@@ -304,14 +331,31 @@ public sealed class AdminCrudTools(
             return McpResponses.InsufficientScope(McpScopes.ProjectsWrite);
         }
         var r = await mediator.Send(new UpdateProjectCommand(projectId, name, description, color, icon), ct).ConfigureAwait(false);
-        return r.IsSuccess ? McpResponses.Ok(new { project_id = projectId, updated = true }) : McpResponses.FromError(r.Error);
+        if (r.IsFailure)
+        {
+            return McpResponses.FromError(r.Error);
+        }
+        return await McpWriteBack.ConfirmarAsync(
+            c => mediator.Send(new GetProjectByIdQuery(projectId), c),
+            p => new
+            {
+                project_id = p.id,
+                name = p.name,
+                description = p.description,
+                color = p.color,
+                icon = p.icon,
+                state_confirmed = true,
+            },
+            ("project_id", projectId),
+            ct).ConfigureAwait(false);
     }
 
     // ---------------------------------------------------------------- Services
     [McpServerTool(Name = "aethra_update_service", Destructive = false, Idempotent = true, OpenWorld = false)]
     [Description("Actualiza metadata editable de un ManagedService: nombre display y exposición externa. " +
         "Slug/imagen/puerto/VM son inmutables. Devuelve el detalle actualizado."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]"
+        + McpEvidence.DescribeCommandResult)]
     public async Task<object> UpdateServiceAsync(
         [Description("ID del ManagedService (formato 'svc_...').")] string serviceId,
         [Description("Nombre display.")] string name,
@@ -323,13 +367,14 @@ public sealed class AdminCrudTools(
             return McpResponses.InsufficientScope(McpScopes.ServicesWrite);
         }
         var r = await mediator.Send(new UpdateServiceCommand(serviceId, name, exposedExternally), ct).ConfigureAwait(false);
-        return r.IsSuccess ? McpResponses.Ok(r.Value) : McpResponses.FromError(r.Error);
+        return r.IsSuccess ? McpResponses.CommandResult(r.Value) : McpResponses.FromError(r.Error);
     }
 
     // ---------------------------------------------------------------- Cloudflare Tunnel
     [McpServerTool(Name = "aethra_delete_tunnel", Destructive = true, Idempotent = true, OpenWorld = false)]
     [Description("Borra el túnel Cloudflare gestionado del registro de Aethra. NO toca la config remota en " +
-        "Cloudflare (el túnel sigue existiendo allá); solo desvincula a Aethra de su gestión.")]
+        "Cloudflare (el túnel sigue existiendo allá); solo desvincula a Aethra de su gestión."
+        + McpEvidence.DescribeReceipt)]
     public async Task<object> DeleteTunnelAsync(
         [Description("Si true, NO ejecuta — devuelve plan.")] bool dryRun,
         CancellationToken ct)
@@ -343,13 +388,14 @@ public sealed class AdminCrudTools(
             return McpResponses.DryRun("DELETE /api/cloudflare/tunnel", new { });
         }
         var r = await mediator.Send(new DeleteTunnelCommand(), ct).ConfigureAwait(false);
-        return r.IsSuccess ? McpResponses.Ok(new { tunnel = "deleted" }) : McpResponses.FromError(r.Error);
+        return r.IsSuccess ? McpResponses.Receipt(new { tunnel = "deleted" }) : McpResponses.FromError(r.Error);
     }
 
     // ---------------------------------------------------------------- Vms
     [McpServerTool(Name = "aethra_update_vm", Destructive = false, Idempotent = true, OpenWorld = false)]
     [Description("Actualiza metadata editable de una VM (nombre, IPs pública/privada, descripción). El slug es inmutable."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]"
+        + McpEvidence.DescribePersisted)]
     public async Task<object> UpdateVmAsync(
         [Description("ID de la VM (formato 'vm_...').")] string vmId,
         [Description("Nombre display.")] string name,
@@ -363,13 +409,30 @@ public sealed class AdminCrudTools(
             return McpResponses.InsufficientScope(McpScopes.VmsWrite);
         }
         var r = await mediator.Send(new UpdateVmCommand(vmId, name, publicIp, privateIp, description), ct).ConfigureAwait(false);
-        return r.IsSuccess ? McpResponses.Ok(new { vm_id = vmId, updated = true }) : McpResponses.FromError(r.Error);
+        if (r.IsFailure)
+        {
+            return McpResponses.FromError(r.Error);
+        }
+        return await McpWriteBack.ConfirmarAsync(
+            c => mediator.Send(new GetVmByIdQuery(vmId), c),
+            v => new
+            {
+                vm_id = v.Id,
+                name = v.Name,
+                public_ip = v.PublicIp,
+                private_ip = v.PrivateIp,
+                description = v.Description,
+                state_confirmed = true,
+            },
+            ("vm_id", vmId),
+            ct).ConfigureAwait(false);
     }
 
     [McpServerTool(Name = "aethra_delete_vm", Destructive = true, Idempotent = true, OpenWorld = false)]
     [Description("Borra una VM del registro de Aethra (junto con su satélite/token). Si la VM tiene cargas activas " +
         "(instancias, servicios gestionados o túneles) falla con error de conflicto vm.in_use (con o sin force). " +
-        "Si el satélite está conectado exige force=true para confirmar el borrado.")]
+        "Si el satélite está conectado exige force=true para confirmar el borrado."
+        + McpEvidence.DescribeReceipt)]
     public async Task<object> DeleteVmAsync(
         [Description("ID de la VM.")] string vmId,
         [Description("true = confirma el borrado cuando el satélite está conectado (no omite la protección de cargas activas).")] bool force,
@@ -385,14 +448,15 @@ public sealed class AdminCrudTools(
             return McpResponses.DryRun($"DELETE /api/vms/{vmId}?force={force}", new { vmId, force });
         }
         var r = await mediator.Send(new DeleteVmCommand(vmId, force), ct).ConfigureAwait(false);
-        return r.IsSuccess ? McpResponses.Ok(new { vm_id = vmId, deleted = true }) : McpResponses.FromError(r.Error);
+        return r.IsSuccess ? McpResponses.Receipt(new { vm_id = vmId, deleted = true }) : McpResponses.FromError(r.Error);
     }
 
     // ---------------------------------------------------------------- Identity Roles
     [McpServerTool(Name = "aethra_update_role", Destructive = false, Idempotent = true, OpenWorld = false)]
     [Description("Edita un rol custom (displayName + scopes). Los roles del sistema no se pueden modificar. " +
         "Reemplaza la lista de scopes completa — pasa los scopes actuales que quieras conservar."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]"
+        + McpEvidence.DescribePersisted)]
     public async Task<object> UpdateRoleAsync(
         [Description("ID del Role (formato 'rol_...').")] string roleId,
         [Description("Nombre display.")] string displayName,
@@ -405,6 +469,20 @@ public sealed class AdminCrudTools(
         }
         using var grantContext = currentPrincipal.UseScopes(caller.Scopes);
         var r = await mediator.Send(new UpdateRoleCommand(roleId, displayName, scopes), ct).ConfigureAwait(false);
-        return r.IsSuccess ? McpResponses.Ok(new { role_id = roleId, updated = true }) : McpResponses.FromError(r.Error);
+        if (r.IsFailure)
+        {
+            return McpResponses.FromError(r.Error);
+        }
+        return await McpWriteBack.ConfirmarAsync(
+            c => McpWriteBack.BuscarAsync(mediator.Send(new ListRolesQuery(), c), x => x.Id == roleId),
+            x => new
+            {
+                role_id = x.Id,
+                display_name = x.DisplayName,
+                scopes = x.Scopes,
+                state_confirmed = true,
+            },
+            ("role_id", roleId),
+            ct).ConfigureAwait(false);
     }
 }

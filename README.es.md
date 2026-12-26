@@ -243,6 +243,10 @@ tools MCP en `https://aethra/mcp`:
 Las respuestas incluyen `next_actions: [{ tool, why, suggested_args }]` para que el agente sepa qué
 proponer después sin tener que adivinar el modelo de datos.
 
+Las tools que cambian algo dicen además qué prueba su respuesta, en `evidence`: `persisted_state` (valores
+releídos tras escribir), `command_result` (valores que devolvió el propio comando) o `command_receipt` (el
+comando se aceptó; el estado final se comprueba con una tool de lectura).
+
 ---
 
 ## Seguridad

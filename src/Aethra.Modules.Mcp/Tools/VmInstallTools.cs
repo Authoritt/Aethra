@@ -45,7 +45,8 @@ public sealed class VmInstallTools(IMediator mediator, IMcpCallerContext caller)
     [McpServerTool(Name = "aethra_provision_vm", Destructive = false, Idempotent = false, OpenWorld = true)]
     [Description("Registra una VM y opcionalmente dispara el install del satélite vía SSH (combo). " +
         "El token de satélite se devuelve UNA SOLA VEZ — guardalo o pasá ssh para que el central " +
-        "lo inyecte automáticamente. WARNING: si pasás ssh.key_or_password, el secreto va por el canal MCP.")]
+        "lo inyecte automáticamente. WARNING: si pasás ssh.key_or_password, el secreto va por el canal MCP."
+        + McpEvidence.DescribeCommandResult)]
     public async Task<object> ProvisionVmAsync(
         [Description("Nombre humano (ej. 'oracle-arm-01').")] string name,
         [Description("Slug opcional (lowercase, a-z 0-9 -). Si null, se infiere del name.")] string? slug,
@@ -114,7 +115,7 @@ public sealed class VmInstallTools(IMediator mediator, IMcpCallerContext caller)
                         "Probá aethra_install_satellite con los datos correctos, o aethra_get_install_script para hacerlo manual.",
                     type: install.Error.Type.ToString().ToLowerInvariant());
             }
-            return McpResponses.OkWithNextActions(
+            return McpResponses.CommandResult(
                 data: new
                 {
                     vm_id = vmId,
@@ -135,7 +136,7 @@ public sealed class VmInstallTools(IMediator mediator, IMcpCallerContext caller)
         }
 
         // Sin ssh: devolvemos token + script manual sugerido.
-        return McpResponses.OkWithNextActions(
+        return McpResponses.CommandResult(
             data: new
             {
                 vm_id = vmId,
@@ -160,7 +161,8 @@ public sealed class VmInstallTools(IMediator mediator, IMcpCallerContext caller)
 
     [McpServerTool(Name = "aethra_install_satellite", Destructive = false, Idempotent = false, OpenWorld = true)]
     [Description("Dispara el install del satélite en una VM ya registrada vía SSH. WARNING: la SSH key/password " +
-        "se transmite por MCP. Considere aethra_get_install_script si el secreto en logs es problemático.")]
+        "se transmite por MCP. Considere aethra_get_install_script si el secreto en logs es problemático."
+        + McpEvidence.DescribeCommandResult)]
     public async Task<object> InstallSatelliteAsync(
         [Description("ID de la VM (formato 'vm_...').")] string vmId,
         [Description("Credenciales SSH + opciones de runtime.")] SshInput ssh,
@@ -204,7 +206,7 @@ public sealed class VmInstallTools(IMediator mediator, IMcpCallerContext caller)
                 });
         }
 
-        return McpResponses.OkWithNextActions(
+        return McpResponses.CommandResult(
             data: new
             {
                 vm_id = vmId,
@@ -222,7 +224,8 @@ public sealed class VmInstallTools(IMediator mediator, IMcpCallerContext caller)
     }
 
     [McpServerTool(Name = "aethra_probe_vm_host_key", Destructive = false, Idempotent = true, OpenWorld = true)]
-    [Description("Sondea la clave pública del host SSH sin enviar credenciales ni comandos. La huella debe confirmarse por otro canal fuera de banda (consola del proveedor de nube o ssh-keygen -lf en la VM): el sondeo es trust-on-first-use (TOFU) a través de la misma red.")]
+    [Description("Sondea la clave pública del host SSH sin enviar credenciales ni comandos. La huella debe confirmarse por otro canal fuera de banda (consola del proveedor de nube o ssh-keygen -lf en la VM): el sondeo es trust-on-first-use (TOFU) a través de la misma red."
+        + McpEvidence.DescribeCommandResult)]
     public async Task<object> ProbeHostKeyAsync(
         [Description("ID opcional de la VM (formato 'vm_...'). Si se omite, se debe indicar 'host'.")] string? vmId,
         [Description("Hostname o IP a sondear (si vmId no se especifica).")] string? host,
@@ -243,11 +246,12 @@ public sealed class VmInstallTools(IMediator mediator, IMcpCallerContext caller)
         {
             return McpResponses.FromError(result.Error);
         }
-        return McpResponses.Ok(result.Value);
+        return McpResponses.CommandResult(result.Value);
     }
 
     [McpServerTool(Name = "aethra_rotate_vm_host_key", Destructive = true, Idempotent = true, OpenWorld = false)]
-    [Description("Rota explícitamente la huella SHA256 confiable de host SSH asociada a una VM.")]
+    [Description("Rota explícitamente la huella SHA256 confiable de host SSH asociada a una VM."
+        + McpEvidence.DescribeCommandResult)]
     public async Task<object> RotateHostKeyAsync(
         [Description("ID de la VM (formato 'vm_...').")] string vmId,
         [Description("Nueva huella SHA256 del host SSH (ej. 'SHA256:...').")] string newFingerprint,
@@ -262,7 +266,7 @@ public sealed class VmInstallTools(IMediator mediator, IMcpCallerContext caller)
         {
             return McpResponses.FromError(result.Error);
         }
-        return McpResponses.Ok(result.Value);
+        return McpResponses.CommandResult(result.Value);
     }
 
     [McpServerTool(Name = "aethra_get_install_status", ReadOnly = true, OpenWorld = false)]
@@ -284,7 +288,8 @@ public sealed class VmInstallTools(IMediator mediator, IMcpCallerContext caller)
     [Description("Devuelve el bash one-liner para instalar el satélite manualmente. " +
         "OJO: este endpoint ROTA el token de la VM (porque va embebido en el script) — si no usás el script, " +
         "el token anterior queda inválido. Recomendado cuando preferís NO mandar credenciales SSH por MCP."
-        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]")]
+        + " [Sin dry_run: esta operacion se ejecuta de inmediato, no se puede simular.]"
+        + McpEvidence.DescribeCommandResult)]
     public async Task<object> GetInstallScriptAsync(
         [Description("ID de la VM (formato 'vm_...').")] string vmId,
         [Description("Container runtime: 'docker' (default) o 'podman'.")] string? containerRuntime,
@@ -302,7 +307,7 @@ public sealed class VmInstallTools(IMediator mediator, IMcpCallerContext caller)
         {
             return McpResponses.FromError(result.Error);
         }
-        return McpResponses.OkWithNextActions(
+        return McpResponses.CommandResult(
             data: result.Value,
             nextActions:
             [
@@ -315,7 +320,8 @@ public sealed class VmInstallTools(IMediator mediator, IMcpCallerContext caller)
 
     [McpServerTool(Name = "aethra_reinstall_satellite", Destructive = true, Idempotent = false, OpenWorld = true)]
     [Description("Re-instala el satélite en una VM usando las credenciales SSH guardadas (cifradas) en el central. " +
-        "Falla si no hay credenciales (en cuyo caso usá aethra_install_satellite).")]
+        "Falla si no hay credenciales (en cuyo caso usá aethra_install_satellite)."
+        + McpEvidence.DescribeCommandResult)]
     public async Task<object> ReinstallSatelliteAsync(
         [Description("ID de la VM (formato 'vm_...').")] string vmId,
         [Description("Container runtime: 'docker' (default) o 'podman'.")] string? containerRuntime,
@@ -346,7 +352,7 @@ public sealed class VmInstallTools(IMediator mediator, IMcpCallerContext caller)
         {
             return McpResponses.FromError(result.Error);
         }
-        return McpResponses.OkWithNextActions(
+        return McpResponses.CommandResult(
             data: new
             {
                 vm_id = vmId,
