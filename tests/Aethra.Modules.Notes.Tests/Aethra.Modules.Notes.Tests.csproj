@@ -3,8 +3,6 @@
   <PropertyGroup>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
-    <!-- Mvc.Testing 10.0.x requiere Hosting 10.0.7, por encima del pin transitivo central. -->
-    <CentralPackageTransitivePinningEnabled>false</CentralPackageTransitivePinningEnabled>
     <Description>Unit tests del dominio del módulo Notes (Note + NoteImage): validación,
 change-detection de UpdateBody, idempotencia de Pin/Unpin, attach/detach de imágenes.</Description>
   </PropertyGroup>
