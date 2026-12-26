@@ -11,7 +11,7 @@ namespace Aethra.Modules.Monitoring.UseCases.Queries;
 
 public sealed record GetMonitorByIdQuery(string MonitorId) : IQuery<MonitorDetailDto>;
 
-internal sealed class GetMonitorByIdHandler(MonitoringDbContext db)
+internal sealed class GetMonitorByIdHandler(MonitoringDbContext db, MonitorFreshnessClock freshness)
     : IQueryHandler<GetMonitorByIdQuery, MonitorDetailDto>
 {
     public async Task<Result<MonitorDetailDto>> Handle(GetMonitorByIdQuery request, CancellationToken ct)
@@ -26,6 +26,6 @@ internal sealed class GetMonitorByIdHandler(MonitoringDbContext db)
         {
             return Error.NotFound("monitor.not_found", $"Monitor '{request.MonitorId}' no existe.");
         }
-        return MonitorMapper.ToDetail(monitor);
+        return MonitorMapper.ToDetail(monitor, freshness.Read(monitor));
     }
 }

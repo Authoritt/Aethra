@@ -12,7 +12,8 @@ namespace Aethra.Modules.Monitoring.UseCases.Commands;
 
 public sealed record EnableMonitorCommand(string MonitorId) : ICommand<MonitorDetailDto>;
 
-internal sealed class EnableMonitorHandler(MonitoringDbContext db, IClock clock)
+internal sealed class EnableMonitorHandler(
+    MonitoringDbContext db, IClock clock, MonitorFreshnessClock freshness)
     : ICommandHandler<EnableMonitorCommand, MonitorDetailDto>
 {
     public async Task<Result<MonitorDetailDto>> Handle(EnableMonitorCommand request, CancellationToken ct)
@@ -24,7 +25,7 @@ internal sealed class EnableMonitorHandler(MonitoringDbContext db, IClock clock)
         }
         found.Value.Enable(clock.UtcNow);
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
-        return MonitorMapper.ToDetail(found.Value);
+        return MonitorMapper.ToDetail(found.Value, freshness.Read(found.Value));
     }
 
     internal static async Task<Result<Monitor>> FindAsync(MonitoringDbContext db, string id, CancellationToken ct)
@@ -45,7 +46,8 @@ internal sealed class EnableMonitorHandler(MonitoringDbContext db, IClock clock)
 
 public sealed record DisableMonitorCommand(string MonitorId) : ICommand<MonitorDetailDto>;
 
-internal sealed class DisableMonitorHandler(MonitoringDbContext db, IClock clock)
+internal sealed class DisableMonitorHandler(
+    MonitoringDbContext db, IClock clock, MonitorFreshnessClock freshness)
     : ICommandHandler<DisableMonitorCommand, MonitorDetailDto>
 {
     public async Task<Result<MonitorDetailDto>> Handle(DisableMonitorCommand request, CancellationToken ct)
@@ -57,6 +59,6 @@ internal sealed class DisableMonitorHandler(MonitoringDbContext db, IClock clock
         }
         found.Value.Disable(clock.UtcNow);
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
-        return MonitorMapper.ToDetail(found.Value);
+        return MonitorMapper.ToDetail(found.Value, freshness.Read(found.Value));
     }
 }

@@ -185,7 +185,9 @@
       "down": "Down",
       "degraded": "Degraded",
       "unknown": "Unknown",
-      "disabled": "Disabled"
+      "disabled": "Disabled",
+      "stale": "Stale (last: {last})",
+      "stale_hint": "Not checked on schedule: the last result no longer proves anything about the target."
     },
     "vm": {
       "pending": "Pending",
@@ -740,6 +742,9 @@
       "kpi_up": "Up",
       "kpi_degraded": "Degraded",
       "kpi_down": "Down",
+      "kpi_stale": "Stale",
+      "live": "live",
+      "live_last_change": "last: {from} → {to}",
       "kpi_unknown": "Unknown",
       "filters_label": "Filters:",
       "filter_all": "All",
@@ -759,6 +764,14 @@
       "relative_hours_ago": "{hours}h ago"
     },
     "monitors_detail": {
+      "live": {
+        "title": "Current status",
+        "hub_connected": "hub live",
+        "hub_disconnected": "hub disconnected",
+        "last_latency": "last: {ms} ms",
+        "last_check": "Last check: {when}",
+        "never_checked": "No checks yet"
+      },
       "check_history": {
         "empty": "No checks recorded",
         "col_when": "When",

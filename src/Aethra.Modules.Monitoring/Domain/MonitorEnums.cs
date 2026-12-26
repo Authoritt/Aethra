@@ -28,3 +28,22 @@ public enum MonitorStatus
     Degraded = 2,
     Down = 3,
 }
+
+/// <summary>
+/// Segunda dimensión del estado: <see cref="MonitorStatus"/> dice QUÉ se observó y esto dice si esa
+/// observación todavía cuenta. Van separadas a propósito: un quinto valor <c>Stale</c> en
+/// <see cref="MonitorStatus"/> borraría lo último que se vio.
+/// </summary>
+public enum MonitorFreshness
+{
+    /// <summary>Ningún sondeo ha terminado todavía; el status es <see cref="MonitorStatus.Unknown"/>.</summary>
+    NeverObserved = 0,
+
+    /// <summary>La última observación está dentro de <see cref="Monitor.StaleAfter(TimeSpan)"/>.</summary>
+    Fresh = 1,
+
+    /// <summary>
+    /// Se observó, pero hace demasiado: nadie está sondeando. No significa que el destino esté caído.
+    /// </summary>
+    Stale = 2,
+}

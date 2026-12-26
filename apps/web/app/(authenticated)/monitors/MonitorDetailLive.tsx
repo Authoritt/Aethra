@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { useTranslations } from "next-intl";
 import {
   HubConnection,
   HubConnectionBuilder,
@@ -16,26 +17,30 @@ import type {
   MonitorStatusChangedPayload,
 } from "@/lib/types";
 import { MonitorStatusPill } from "./MonitorStatusPill";
+import { usePeriodicRefresh } from "./usePeriodicRefresh";
 
 interface Props {
   monitorId: string;
-  initialStatus: MonitorStatus;
-  initialLastCheckedAt: string | null;
+  status: MonitorStatus;
+  lastCheckedAt: string | null;
+  staleAfterSec: number;
+  staleInSec: number | null;
   isEnabled: boolean;
 }
 
 export default function MonitorDetailLive({
   monitorId,
-  initialStatus,
-  initialLastCheckedAt,
+  status: polledStatus,
+  lastCheckedAt: polledCheckedAt,
+  staleAfterSec,
+  staleInSec,
   isEnabled,
 }: Props) {
   const router = useRouter();
-  const [status, setStatus] = useState<MonitorStatus>(initialStatus);
-  const [lastCheckedAt, setLastCheckedAt] = useState<string | null>(
-    initialLastCheckedAt,
-  );
-  const [lastLatency, setLastLatency] = useState<number | null>(null);
+  const t = useTranslations("pages.monitors_detail.live");
+  usePeriodicRefresh();
+  const [lastEvent, setLastEvent] =
+    useState<MonitorStatusChangedPayload | null>(null);
   const [connected, setConnected] = useState(false);
 
   useEffect(() => {
@@ -51,9 +56,7 @@ export default function MonitorDetailLive({
       (payload: MonitorStatusChangedPayload) => {
         if (cancelled) return;
         if (payload.monitorId !== monitorId) return;
-        setStatus(payload.to);
-        setLastCheckedAt(payload.timestamp);
-        setLastLatency(payload.latencyMs);
+        setLastEvent(payload);
         router.refresh();
       },
     );
@@ -88,11 +91,26 @@ export default function MonitorDetailLive({
     };
   }, [monitorId, router]);
 
+  // The event wins only until a refresh brings something at least as recent.
+  const live =
+    lastEvent !== null &&
+    (polledCheckedAt === null ||
+      Date.parse(lastEvent.timestamp) > Date.parse(polledCheckedAt))
+      ? lastEvent
+      : null;
+  const status = live?.to ?? polledStatus;
+  const lastCheckedAt = live?.timestamp ?? polledCheckedAt;
+  const observation = {
+    lastCheckedAt,
+    staleInSec: live ? staleAfterSec : staleInSec,
+  };
+  const lastLatency = lastEvent?.latencyMs ?? null;
+
   return (
     <Card>
       <CardHeader className="flex-row items-center justify-between space-y-0 pb-3">
         <CardTitle className="text-sm font-medium uppercase tracking-wider text-muted-foreground">
-          Estado actual
+          {t("title")}
         </CardTitle>
         <span
           className={cn(
@@ -108,22 +126,26 @@ export default function MonitorDetailLive({
               connected ? "bg-success" : "bg-muted-foreground",
             )}
           />
-          {connected ? "hub en vivo" : "hub desconectado"}
+          {connected ? t("hub_connected") : t("hub_disconnected")}
         </span>
       </CardHeader>
       <CardContent>
         <div className="flex items-center gap-3">
-          <MonitorStatusPill status={status} disabled={!isEnabled} />
+          <MonitorStatusPill
+            status={status}
+            disabled={!isEnabled}
+            observation={observation}
+          />
           {lastLatency !== null ? (
             <span className="font-mono text-xs text-foreground">
-              última: {lastLatency} ms
+              {t("last_latency", { ms: lastLatency })}
             </span>
           ) : null}
         </div>
         <div className="mt-2 text-xs text-muted-foreground">
           {lastCheckedAt
-            ? `Último check: ${new Date(lastCheckedAt).toLocaleString()}`
-            : "Sin checks aún"}
+            ? t("last_check", { when: new Date(lastCheckedAt).toLocaleString() })
+            : t("never_checked")}
         </div>
       </CardContent>
     </Card>

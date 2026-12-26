@@ -439,6 +439,8 @@ export interface UpdateDnsRecordRequest {
 
 export type MonitorStatus = "Unknown" | "Up" | "Down" | "Degraded";
 
+export type MonitorFreshness = "NeverObserved" | "Fresh" | "Stale";
+
 export type MonitorHttpMethod = "GET" | "HEAD" | "POST";
 
 export interface MonitorSummaryDto {
@@ -452,6 +454,12 @@ export interface MonitorSummaryDto {
   status: MonitorStatus;
   isEnabled: boolean;
   lastCheckedAt: string | null;
+  /** Whether `status` still counts as evidence. Independent of what was observed. */
+  freshness: MonitorFreshness;
+  /** Age, in seconds, at which an observation of this monitor goes stale. */
+  staleAfterSec: number;
+  /** Seconds until the current observation goes stale; null if never observed. */
+  staleInSec: number | null;
   consecutiveFailures: number;
   instanceId: string | null;
   projectId: string | null;
@@ -473,6 +481,12 @@ export interface MonitorDetailDto {
   isEnabled: boolean;
   status: MonitorStatus;
   lastCheckedAt: string | null;
+  /** Whether `status` still counts as evidence. Independent of what was observed. */
+  freshness: MonitorFreshness;
+  /** Age, in seconds, at which an observation of this monitor goes stale. */
+  staleAfterSec: number;
+  /** Seconds until the current observation goes stale; null if never observed. */
+  staleInSec: number | null;
   consecutiveFailures: number;
   createdAt: string;
   updatedAt: string;
@@ -496,6 +510,8 @@ export interface MonitorOverviewDto {
   degraded: number;
   unknown: number;
   disabled: number;
+  /** Enabled monitors whose last observation expired; not counted as up/down/degraded. */
+  stale: number;
 }
 
 export interface CreateMonitorRequest {

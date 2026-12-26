@@ -16,7 +16,10 @@ public sealed record MonitorSummaryDto(
     DateTimeOffset? LastCheckedAt,
     int ConsecutiveFailures,
     string? InstanceId,
-    string? ProjectId);
+    string? ProjectId,
+    string Freshness,                    // "NeverObserved" | "Fresh" | "Stale": si Status todavía cuenta
+    int StaleAfterSec,                   // edad a la que una observación deja de contar
+    int? StaleInSec);                    // cuánto le queda a la actual (0 = ya obsoleta, null = nunca observado)
 
 /// <summary>
 /// Detalle completo (página individual / API por id).
@@ -39,7 +42,10 @@ public sealed record MonitorDetailDto(
     DateTimeOffset? LastCheckedAt,
     int ConsecutiveFailures,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    string Freshness,                    // "NeverObserved" | "Fresh" | "Stale": si Status todavía cuenta
+    int StaleAfterSec,                   // edad a la que una observación deja de contar
+    int? StaleInSec);                    // cuánto le queda a la actual (0 = ya obsoleta, null = nunca observado)
 
 /// <summary>
 /// Una muestra (check) individual.
@@ -55,7 +61,8 @@ public sealed record MonitorCheckDto(
     string? ResponseSnippet);
 
 /// <summary>
-/// Conteos agregados por status; útil para el dashboard.
+/// Conteos agregados por status; útil para el dashboard. Los monitores habilitados cuya última
+/// observación caducó cuentan sólo en <c>Stale</c>, nunca en Up/Down/Degraded.
 /// </summary>
 public sealed record MonitorOverviewDto(
     int Total,
@@ -63,4 +70,5 @@ public sealed record MonitorOverviewDto(
     int Down,
     int Degraded,
     int Unknown,
-    int Disabled);
+    int Disabled,
+    int Stale);
