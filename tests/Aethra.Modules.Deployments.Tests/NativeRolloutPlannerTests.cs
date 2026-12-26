@@ -238,6 +238,78 @@ public sealed class NativeRolloutPlannerTests
         plan[2].Action.Should().Be(RollbackAction.RestorePrevious);
     }
 
+    private static readonly RunSpec NewSpec = new(
+        "factusforge-api", "aethra/factusforge-api:d7e38aa",
+        new Dictionary<string, string> { ["DB_HOST"] = "nuevo" }, [new PortBinding(8080, null, "tcp")],
+        [], null, null, "aethra-net", "unless-stopped");
+
+    private static ServiceReplacement ReplaceSameTag(string? imageId, RunSpec? previousSpec = null)
+        => NativeRolloutPlanner.Capture(
+            "api", "factusforge-api", "aethra/factusforge-api:d7e38aa",
+            [Running("factusforge-api", "aethra/factusforge-api:d7e38aa") with { ImageId = imageId }])
+            with { OldContainerRemoved = true, PreviousSpec = previousSpec };
+
+    /// <summary>
+    /// <c>gh#103</c> — mismo tag, imagen distinta: el rebuild reapuntó el tag, pero el ID sigue
+    /// identificando a la revisión que corría.
+    /// </summary>
+    [Fact]
+    public void The_same_tag_over_another_image_restores_the_old_image_by_id()
+    {
+        var step = NativeRolloutPlanner.PlanRollback([ReplaceSameTag("sha256:vieja")])[0];
+
+        step.Action.Should().Be(RollbackAction.RestorePrevious);
+        step.BuildRestoreSpec(NewSpec)!.ImageRef.Should().Be("sha256:vieja");
+    }
+
+    [Fact]
+    public void A_different_tag_is_also_restored_by_id()
+    {
+        var replaced = NativeRolloutPlanner.Capture(
+            "api", "factusforge-api", "aethra/factusforge-api:nuevo",
+            [Running("factusforge-api", "aethra/factusforge-api:latest") with { ImageId = "sha256:vieja" }])
+            with { OldContainerRemoved = true };
+
+        NativeRolloutPlanner.PlanRollback([replaced])[0].BuildRestoreSpec(NewSpec)!
+            .ImageRef.Should().Be("sha256:vieja");
+    }
+
+    /// <summary><c>gh#104</c> — se restaura la revisión entera, no la imagen vieja con la config nueva.</summary>
+    [Fact]
+    public void The_restore_uses_the_configuration_the_previous_container_had()
+    {
+        var previous = NewSpec with
+        {
+            ImageRef = "sha256:vieja",
+            Env = new Dictionary<string, string> { ["DB_HOST"] = "viejo" },
+            Ports = [new PortBinding(3000, 25, "tcp", "0.0.0.0")],
+            Volumes = [new VolumeBinding("datos", "/data", false)],
+            NetworkName = "otra-red",
+            RestartPolicy = "always",
+        };
+
+        var restored = NativeRolloutPlanner.PlanRollback([ReplaceSameTag("sha256:vieja", previous)])[0]
+            .BuildRestoreSpec(NewSpec);
+
+        restored.Should().BeEquivalentTo(previous);
+    }
+
+    /// <summary>Un satélite anterior no informa el ID: se restaura por tag con la config nueva, como antes.</summary>
+    [Fact]
+    public void Without_an_image_id_the_restore_falls_back_to_the_tag_and_the_new_configuration()
+        => NativeRolloutPlanner.PlanRollback([Replace("api", "nuevo")])[0].BuildRestoreSpec(NewSpec)
+            .Should().BeEquivalentTo(NewSpec with { ImageRef = "aethra/factusforge-api:d7e38aa" });
+
+    [Fact]
+    public void An_image_known_only_by_its_id_is_still_a_previous_revision()
+    {
+        var replaced = NativeRolloutPlanner.Capture(
+            "api", "factusforge-api", "aethra/factusforge-api:nuevo",
+            [Running("factusforge-api", "") with { ImageId = "sha256:vieja" }]) with { OldContainerRemoved = true };
+
+        NativeRolloutPlanner.PlanRollback([replaced])[0].Action.Should().Be(RollbackAction.RestorePrevious);
+    }
+
     [Fact]
     public void Container_names_are_matched_ordinally_when_capturing()
     {

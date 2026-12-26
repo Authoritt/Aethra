@@ -97,6 +97,8 @@ public sealed class ManagedServiceRuntimeReconcilerTests
         public Task<IReadOnlyList<ContainerInfo>> SendListContainersAsync(string vmId, CancellationToken ct)
             => Task.FromResult(containers);
 
+        public Task<RunSpec> SendInspectContainerAsync(string vmId, string containerNameOrId, CancellationToken ct)
+            => throw new NotSupportedException();
         public Task<BuildResult> SendBuildAsync(string vmId, BuildSpec spec, RegistryAuth? pushTo, CancellationToken ct)
             => throw new NotSupportedException();
         public Task<RunResult> SendRunAsync(string vmId, RunSpec spec, RegistryAuth? pullFrom, CancellationToken ct)

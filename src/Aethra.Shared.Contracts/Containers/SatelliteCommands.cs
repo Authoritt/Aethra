@@ -51,6 +51,14 @@ public sealed record ListContainersRequest(string CorrelationId);
 /// <summary>Respuesta del satélite al <see cref="ListContainersRequest"/> con la lista de contenedores conocidos.</summary>
 public sealed record ListContainersResponse(string CorrelationId, IReadOnlyList<ContainerInfo> Containers);
 
+/// <summary>Pide la configuración efectiva de un contenedor (<c>gh#104</c>).</summary>
+/// <param name="CorrelationId">Identificador único del job/request.</param>
+/// <param name="ContainerNameOrId">Nombre o ID del contenedor a inspeccionar.</param>
+public sealed record InspectContainerRequest(string CorrelationId, string ContainerNameOrId);
+
+/// <summary>Respuesta al <see cref="InspectContainerRequest"/>. <paramref name="Spec"/> lleva secretos en su <c>Env</c>.</summary>
+public sealed record InspectContainerResponse(string CorrelationId, RunSpec Spec);
+
 /// <summary>
 /// F12.1A — pide al satélite ejecutar un comando shell dentro de un contenedor (vía
 /// <c>docker exec</c>). Captura stdout/stderr y exit code. Usado por scheduled jobs y migrations hooks.

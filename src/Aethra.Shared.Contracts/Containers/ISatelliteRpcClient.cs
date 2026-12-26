@@ -44,6 +44,15 @@ public interface ISatelliteRpcClient
     /// <summary>Lista los contenedores conocidos por el satélite de la VM indicada.</summary>
     Task<IReadOnlyList<ContainerInfo>> SendListContainersAsync(string vmId, CancellationToken ct);
 
+    /// <summary>
+    /// <c>gh#104</c> — configuración EFECTIVA de un contenedor existente, como el <see cref="RunSpec"/>
+    /// que lo volvería a crear igual; <see cref="RunSpec.ImageRef"/> es el ID inmutable de su imagen.
+    /// <para>El <c>Env</c> trae los secretos en claro: no se registra ni se persiste.</para>
+    /// <para>Un satélite anterior no atiende este comando y la llamada agotaría el timeout: úsese
+    /// solo si el listado informó <see cref="ContainerInfo.ImageId"/>.</para>
+    /// </summary>
+    Task<RunSpec> SendInspectContainerAsync(string vmId, string containerNameOrId, CancellationToken ct);
+
     /// <summary>F12.1A — ejecuta un comando shell dentro de un contenedor en la VM indicada.</summary>
     /// <param name="vmId">VM target.</param>
     /// <param name="containerNameOrId">Contenedor donde ejecutar (debe estar corriendo).</param>

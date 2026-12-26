@@ -226,6 +226,21 @@ public sealed class SatelliteCommandHandler(
             });
         });
 
+        // InspectContainer: la respuesta lleva el env en claro; solo se registra el nombre.
+        connection.On<InspectContainerRequest>("InspectContainer", async (req) =>
+        {
+            await HandleAsync(connection, req.CorrelationId, "InspectContainer", async () =>
+            {
+                logger.LogInformation("Central → InspectContainer (corr={Corr}, name={Name})",
+                    req.CorrelationId, req.ContainerNameOrId);
+                var spec = await runtime.InspectContainerAsync(req.ContainerNameOrId, CancellationToken.None);
+                await connection.InvokeAsync(
+                    "InspectContainerResponse",
+                    new InspectContainerResponse(req.CorrelationId, spec),
+                    CancellationToken.None);
+            });
+        });
+
         // F12.1A — ExecInContainer.
         connection.On<ExecInContainerRequest>("ExecInContainer", async (req) =>
         {

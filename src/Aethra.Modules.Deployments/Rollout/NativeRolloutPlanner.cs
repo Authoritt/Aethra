@@ -22,18 +22,28 @@ namespace Aethra.Modules.Deployments.Rollout;
 /// "lo sustituí" y "lo intenté": cuando el remove falla, el contenedor viejo sigue vivo y sano, y
 /// un rollback que lo borre para recrearlo destruiría producción sin necesidad (G2 del PR #101).
 /// </param>
+/// <param name="PreviousImageId">
+/// ID inmutable de la imagen previa (<c>gh#103</c>). El tag puede acabar apuntando al build que se
+/// está deshaciendo; el ID no. <c>null</c> = el satélite no lo informa.
+/// </param>
+/// <param name="PreviousSpec">
+/// Configuración efectiva del contenedor previo (<c>gh#104</c>); la captura
+/// <see cref="PreviousRevisionInspector"/>. <c>null</c> = no se pudo leer.
+/// </param>
 public sealed record ServiceReplacement(
     string ServiceName,
     string ContainerName,
     string NewImageRef,
     string? PreviousImageRef,
     string? PreviousContainerId,
-    bool OldContainerRemoved = false);
+    bool OldContainerRemoved = false,
+    string? PreviousImageId = null,
+    RunSpec? PreviousSpec = null);
 
 /// <summary>Qué hacer con un servicio al deshacer un rollout fallido.</summary>
 public enum RollbackAction
 {
-    /// <summary>Retirar el contenedor nuevo y volver a levantar la imagen previa con la misma spec.</summary>
+    /// <summary>Retirar el contenedor nuevo y volver a levantar la revisión previa.</summary>
     RestorePrevious = 0,
 
     /// <summary>
@@ -52,12 +62,12 @@ public enum RollbackAction
     LeaveIntact = 2,
 
     /// <summary>
-    /// Había revisión previa pero NO se puede restaurar con garantías, porque su referencia de
-    /// imagen es la MISMA que la del despliegue nuevo (típico cuando un rebuild de git reutiliza el
-    /// tag <c>{slug}-{svc}:{shortSha}</c>). Ese tag ya apunta a la imagen recién construida, así que
-    /// "restaurar" relanzaría exactamente la revisión que acaba de fallar. Se reporta como fallo del
-    /// rollback en vez de simularlo: un rollback que no puede cumplir es peor mentira que uno que
-    /// avisa. Cerrarlo de verdad exige que el satélite devuelva el ID/digest de la imagen.
+    /// Había revisión previa pero NO se puede restaurar con garantías: su referencia de imagen es la
+    /// MISMA que la del despliegue nuevo (típico cuando un rebuild de git reutiliza el tag
+    /// <c>{slug}-{svc}:{shortSha}</c>) y el satélite no informó el ID de la imagen que corría. Ese tag
+    /// ya apunta a la imagen recién construida, así que "restaurar" relanzaría exactamente la revisión
+    /// que acaba de fallar. Se reporta como fallo del rollback en vez de simularlo: un rollback que no
+    /// puede cumplir es peor mentira que uno que avisa.
     /// </summary>
     CannotRestore = 3,
 }
@@ -67,7 +77,26 @@ public sealed record RollbackStep(
     string ServiceName,
     string ContainerName,
     RollbackAction Action,
-    string? RestoreImageRef);
+    string? RestoreImageRef,
+    string? RestoreImageId = null,
+    RunSpec? PreviousSpec = null)
+{
+    /// <summary>Imagen a restaurar para el operador: el tag que conoce y el ID que se va a usar.</summary>
+    public string RestoreImageLabel => RestoreImageId is null || RestoreImageId == RestoreImageRef
+        ? RestoreImageRef ?? string.Empty
+        : $"{RestoreImageRef} ({RestoreImageId})";
+
+    /// <summary>
+    /// Spec con la que se vuelve a crear la revisión previa, o <c>null</c> si no hay de dónde sacarla.
+    /// La imagen va por ID si se conoce, sin volver al tag aunque el ID falle: el tag puede ser ya la
+    /// revisión rota. La configuración es la que tenía el contenedor previo;
+    /// <paramref name="newSpec"/> solo suple la que no se pudo leer.
+    /// </summary>
+    public RunSpec? BuildRestoreSpec(RunSpec? newSpec)
+        => (PreviousSpec ?? newSpec) is { } spec && (RestoreImageId ?? RestoreImageRef) is { } image
+            ? spec with { ContainerName = ContainerName, ImageRef = image }
+            : null;
+}
 
 /// <summary>
 /// Foto del runtime tomada antes de la fase destructiva, CON su fiabilidad explícita.
@@ -156,11 +185,13 @@ public static class NativeRolloutPlanner
             }
         }
 
-        // Un contenedor previo sin imagen legible no es restaurable: se trata como "no había".
-        var previousImage = string.IsNullOrWhiteSpace(previous?.Image) ? null : previous!.Image;
+        // Un contenedor previo sin imagen legible (ni tag ni ID) no es restaurable: se trata como "no había".
+        var previousImageId = string.IsNullOrWhiteSpace(previous?.ImageId) ? null : previous!.ImageId;
+        var previousImage = string.IsNullOrWhiteSpace(previous?.Image) ? previousImageId : previous!.Image;
         var previousId = string.IsNullOrWhiteSpace(previous?.Id) ? null : previous!.Id;
 
-        return new ServiceReplacement(serviceName, containerName, newImageRef, previousImage, previousId);
+        return new ServiceReplacement(
+            serviceName, containerName, newImageRef, previousImage, previousId, PreviousImageId: previousImageId);
     }
 
     /// <summary>
@@ -212,7 +243,8 @@ public static class NativeRolloutPlanner
         for (var i = replacements.Count - 1; i >= 0; i--)
         {
             var r = replacements[i];
-            steps.Add(new RollbackStep(r.ServiceName, r.ContainerName, DecideAction(r), r.PreviousImageRef));
+            steps.Add(new RollbackStep(
+                r.ServiceName, r.ContainerName, DecideAction(r), r.PreviousImageRef, r.PreviousImageId, r.PreviousSpec));
         }
         return steps;
     }
@@ -237,9 +269,10 @@ public static class NativeRolloutPlanner
             return RollbackAction.LeaveIntact;
         }
 
-        // 3) El tag previo y el nuevo son el mismo: restaurarlo relanzaría la imagen que ha fallado.
-        //    Mejor decir que no se puede que fingir que se hizo.
-        if (string.Equals(r.PreviousImageRef, r.NewImageRef, StringComparison.Ordinal))
+        // 3) El tag previo y el nuevo son el mismo y no se conoce el ID de la imagen previa:
+        //    restaurar por tag relanzaría la que ha fallado. Mejor decir que no se puede que fingirlo.
+        if (r.PreviousImageId is null
+            && string.Equals(r.PreviousImageRef, r.NewImageRef, StringComparison.Ordinal))
         {
             return RollbackAction.CannotRestore;
         }

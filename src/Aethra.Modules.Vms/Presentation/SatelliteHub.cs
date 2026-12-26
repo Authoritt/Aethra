@@ -165,6 +165,12 @@ public sealed class SatelliteHub(
         return Task.CompletedTask;
     }
 
+    public Task InspectContainerResponse(InspectContainerResponse response)
+    {
+        rpcCallbacks.CompleteRequest(response.CorrelationId, response);
+        return Task.CompletedTask;
+    }
+
     public Task ExecInContainerResponse(ExecInContainerResponse response)
     {
         rpcCallbacks.CompleteRequest(response.CorrelationId, response);

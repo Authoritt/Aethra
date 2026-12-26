@@ -329,8 +329,7 @@ public sealed partial class PodmanContainerRuntime : IContainerRuntime
             if (spec.Healthcheck is { } hc)
             {
                 args.Add("--health-cmd");
-                args.Add(string.Join(" ", hc.Test.Skip(hc.Test.Count > 0
-                    && (hc.Test[0] == "CMD" || hc.Test[0] == "CMD-SHELL") ? 1 : 0)));
+                args.Add(hc.ToCliHealthCommand());
                 args.Add("--health-interval");
                 args.Add(string.Create(CultureInfo.InvariantCulture, $"{hc.IntervalSeconds}s"));
                 args.Add("--health-retries");
@@ -623,13 +622,23 @@ public sealed partial class PodmanContainerRuntime : IContainerRuntime
                 Status: r.Status ?? r.State ?? string.Empty,
                 ExposedPorts: r.Ports is { Count: > 0 }
                     ? [.. r.Ports.Where(p => p.ContainerPort > 0).Select(p => p.ContainerPort)]
-                    : []))];
+                    : [],
+                ImageId: string.IsNullOrWhiteSpace(r.ImageID) ? null : r.ImageID))];
         }
         catch (JsonException ex)
         {
             _logger.LogWarning(ex, "podman ps devolvió JSON no parseable");
             return [];
         }
+    }
+
+    public async Task<RunSpec> InspectContainerAsync(string nameOrId, CancellationToken ct)
+    {
+        var (exitCode, stdout, stderr) = await RunPodmanAsync(["container", "inspect", nameOrId], ct);
+        return exitCode == 0
+            ? EffectiveRunSpec.FromPodman(stdout)
+            : throw new InvalidOperationException(
+                $"podman inspect {nameOrId} salió con código {exitCode.ToString(CultureInfo.InvariantCulture)}: {stderr}");
     }
 
     public async Task<IReadOnlyList<VmContainerInfo>> ListContainerStatsAsync(CancellationToken ct)
@@ -798,6 +807,7 @@ public sealed partial class PodmanContainerRuntime : IContainerRuntime
         public string? Id { get; set; }
         public List<string>? Names { get; set; }
         public string? Image { get; set; }
+        public string? ImageID { get; set; }
         public string? State { get; set; }
         public string? Status { get; set; }
         public List<PodmanPortRow>? Ports { get; set; }
