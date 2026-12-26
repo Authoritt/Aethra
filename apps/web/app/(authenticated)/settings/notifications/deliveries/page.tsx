@@ -45,7 +45,9 @@ const STATUS_VARIANTS: Record<
 > = {
   Sent: "success",
   Failed: "warning",
+  Unknown: "warning",
   Pending: "outline",
+  Sending: "outline",
 };
 
 export default async function DeliveriesPage() {

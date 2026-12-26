@@ -42,12 +42,15 @@ internal sealed class TestChannelHandler(
         });
         var delivery = NotificationDelivery.Queue(channel.Id, "test", payload, clock.UtcNow);
 
-        // Persistimos primero como Pending para tener trazabilidad en deliveries history.
+        // Persistimos primero, ya reservada: deja traza en el historial y evita que el poller la tome
+        // como Pending y la envíe a la vez que este intento directo (GH-64).
+        delivery.BeginSending(clock.UtcNow + NotificationDispatcher.SendLease);
         db.NotificationDeliveries.Add(delivery);
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
-        // Intento directo, sin esperar al poll del dispatcher BackgroundService.
-        var (ok, error) = await dispatcher.TryDeliverOneAsync(delivery, channel, cancellationToken)
+        // Intento directo, sin esperar al poll del dispatcher BackgroundService. Desde aquí no se usa el
+        // token de la petición: si el cliente se va, el envío y su resultado deben quedar registrados.
+        var (ok, error) = await dispatcher.TryDeliverOneAsync(delivery, channel, CancellationToken.None)
             .ConfigureAwait(false);
         var now = clock.UtcNow;
         if (ok)
@@ -59,7 +62,7 @@ internal sealed class TestChannelHandler(
         {
             delivery.MarkPermanentlyFailed(error ?? "unknown", now);
         }
-        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await db.SaveChangesAsync(CancellationToken.None).ConfigureAwait(false);
 
         return new TestChannelResultDto(ok, error, now);
     }
