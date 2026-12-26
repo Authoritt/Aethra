@@ -56,7 +56,9 @@ async function fetchContainers(vmId: string): Promise<VmContainersDto> {
     headers: { cookie: cookieHeader },
     cache: "no-store",
   });
-  if (!res.ok) return { timestamp: null, containers: [] };
+  if (!res.ok) {
+    return { timestamp: null, containers: null, snapshotStatus: "unavailable" };
+  }
   return (await res.json()) as VmContainersDto;
 }
 

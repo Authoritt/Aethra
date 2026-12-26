@@ -204,8 +204,17 @@ export interface ContainerStat {
 /** Respuesta de GET /api/metrics/vms/{id}/containers: último snapshot de contenedores de la VM. */
 export interface VmContainersDto {
   timestamp: string | null;
-  containers: ContainerStat[];
+  /** `null` = desconocido (snapshot corrupto o no disponible), nunca "cero contenedores". */
+  containers: ContainerStat[] | null;
+  snapshotStatus: VmContainersSnapshotStatus;
 }
+
+/** `unavailable` lo pone el panel cuando la petición falla; los demás vienen del API. */
+export type VmContainersSnapshotStatus =
+  | "ok"
+  | "no_data"
+  | "corrupt"
+  | "unavailable";
 
 /** Payload del evento SignalR `VmContainersUpdated` (ContainerListSnapshot). */
 export interface ContainerListSnapshot {
